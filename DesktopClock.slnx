@@ -1,0 +1,7 @@
+<Solution>
+  <Configurations>
+    <Platform Name="x64" />
+    <Platform Name="x86" />
+  </Configurations>
+  <Project Path="DesktopClock/DesktopClock.vcxproj" Id="0d70312a-e5e8-430b-a488-d6b90db9855f" />
+</Solution>
