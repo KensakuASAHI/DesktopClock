@@ -18,6 +18,9 @@
 #include <memory>
 #include <cstdlib>
 
+#include <shlobj.h>
+#include <shobjidl.h>
+
 #include <gdiplus.h>
 #pragma comment(lib, "gdiplus.lib")
 using namespace Gdiplus;
@@ -30,6 +33,8 @@ ULONG_PTR g_gdiplusToken = 0;
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "gdi32.lib")
+#pragma comment(lib, "ole32.lib")
+#pragma comment(lib, "shell32.lib")
 
 using Microsoft::WRL::ComPtr;
 
@@ -68,6 +73,7 @@ constexpr int CMD_FONT = 2301;
 constexpr int CMD_RESET = 2302;
 constexpr int CMD_ABOUT = 2303;
 constexpr int CMD_QUIT = 2304;
+constexpr int CMD_AUTOSTART = 2305;
 
 constexpr int CMD_FONT_BOLD = 2310;
 constexpr int CMD_FONT_ITALIC = 2311;
@@ -162,6 +168,8 @@ struct BitmapCache
 HINSTANCE g_instance = nullptr;
 HWND g_window = nullptr;
 
+bool g_autoStart = false;
+
 ComPtr<ID2D1Factory> g_d2dFactory;
 ComPtr<IDWriteFactory> g_dwriteFactory;
 ComPtr<ID2D1DCRenderTarget> g_d2dRenderTarget;
@@ -200,6 +208,17 @@ D2D1_COLOR_F ToD2DColor(const Color& color)
         color.GetG() / 255.0f,
         color.GetB() / 255.0f,
         color.GetA() / 255.0f);
+}
+
+REAL ClampStrokeWidth(REAL value)
+{
+    if (!std::isfinite(value))
+        return 3.0f;
+
+    return std::clamp(
+        value,
+        0.0f,
+        15.0f);
 }
 
 HRESULT InitializeDirect2D()
@@ -804,6 +823,97 @@ std::wstring GetIniPath()
     return result + L".ini";
 }
 
+
+std::wstring GetStartupShortcutPath()
+{
+    PWSTR path = nullptr;
+
+    HRESULT hr = SHGetKnownFolderPath(
+        FOLDERID_Startup,
+        0,
+        nullptr,
+        &path);
+
+    if (FAILED(hr))
+        return L"";
+
+    std::wstring result(path);
+
+    CoTaskMemFree(path);
+
+    return result + L"\\DesktopClock.lnk";
+}
+
+bool SetAutoStart(bool enable)
+{
+    std::wstring shortcutPath =
+        GetStartupShortcutPath();
+
+    if (shortcutPath.empty())
+        return false;
+
+    if (!enable)
+    {
+        if (DeleteFileW(shortcutPath.c_str()))
+            return true;
+
+        return GetLastError() == ERROR_FILE_NOT_FOUND;
+    }
+
+    HRESULT hr = CoInitializeEx(
+        nullptr,
+        COINIT_APARTMENTTHREADED);
+
+    bool uninitialize = SUCCEEDED(hr);
+
+    if (FAILED(hr) && hr != RPC_E_CHANGED_MODE)
+        return false;
+
+    ComPtr<IShellLinkW> shellLink;
+
+    hr = CoCreateInstance(
+        CLSID_ShellLink,
+        nullptr,
+        CLSCTX_INPROC_SERVER,
+        IID_PPV_ARGS(shellLink.GetAddressOf()));
+
+    if (FAILED(hr))
+    {
+        if (uninitialize)
+            CoUninitialize();
+
+        return false;
+    }
+
+    wchar_t exePath[MAX_PATH] = {};
+
+    GetModuleFileNameW(
+        nullptr,
+        exePath,
+        MAX_PATH);
+
+    shellLink->SetPath(exePath);
+    shellLink->SetWorkingDirectory(
+        exePath);
+
+    ComPtr<IPersistFile> persistFile;
+
+    hr = shellLink.As(&persistFile);
+
+    if (SUCCEEDED(hr))
+    {
+        hr = persistFile->Save(
+            shortcutPath.c_str(),
+            TRUE);
+    }
+
+    if (uninitialize)
+        CoUninitialize();
+
+    return SUCCEEDED(hr);
+}
+
+
 // ============================================================
 // Settings save
 // ============================================================
@@ -931,6 +1041,12 @@ void SaveSettings()
         L"Alpha",
         buffer,
         g_iniPath.c_str());
+
+    WritePrivateProfileStringW(
+        L"General",
+        L"AutoStart",
+        g_autoStart ? L"1" : L"0",
+        g_iniPath.c_str());
 }
 
 // ============================================================
@@ -964,6 +1080,11 @@ void LoadSettings()
 
     g_settings.fontName = buffer;
 
+    if (g_settings.fontName.empty())
+    {
+        g_settings.fontName = L"Segoe UI";
+    }
+
     // Font size
     GetPrivateProfileStringW(
         L"Font",
@@ -973,8 +1094,16 @@ void LoadSettings()
         256,
         g_iniPath.c_str());
 
-    g_settings.fontSize =
-        std::max(1.0f, (REAL)_wtof(buffer));
+    REAL loadedFontSize = (REAL)_wtof(buffer);
+
+    if (!std::isfinite(loadedFontSize) ||
+        loadedFontSize < 6.0f ||
+        loadedFontSize > 300.0f)
+    {
+        loadedFontSize = 64.0f;
+    }
+
+    g_settings.fontSize = loadedFontSize;
 
     // Font weight
     g_settings.fontWeight =
@@ -984,11 +1113,11 @@ void LoadSettings()
             FW_NORMAL,
             g_iniPath.c_str());
 
-    g_settings.fontWeight =
-        std::clamp(
-            g_settings.fontWeight,
-            (int)FW_DONTCARE,
-            (int)FW_HEAVY);
+    if (g_settings.fontWeight < 100 ||
+        g_settings.fontWeight > 900)
+    {
+        g_settings.fontWeight = FW_NORMAL;
+    }
 
     // Italic
     g_settings.italic =
@@ -1007,10 +1136,8 @@ void LoadSettings()
         g_iniPath.c_str());
 
     g_settings.strokeWidth =
-        std::clamp(
-            (REAL)_wtof(buffer),
-            0.0f,
-            30.0f);
+        ClampStrokeWidth((REAL)_wtof(buffer));
+
 
     GetPrivateProfileStringW(
         L"Style",
@@ -1065,6 +1192,21 @@ void LoadSettings()
     g_settings.shadowAlpha =
         static_cast<BYTE>(
             std::clamp(shadowAlpha, 0, 255));
+
+    g_autoStart =
+        GetPrivateProfileIntW(
+            L"General",
+            L"AutoStart",
+            0,
+            g_iniPath.c_str()) != 0;
+
+    std::wstring shortcutPath =
+        GetStartupShortcutPath();
+
+    g_autoStart =
+        !shortcutPath.empty() &&
+        GetFileAttributesW(shortcutPath.c_str())
+        != INVALID_FILE_ATTRIBUTES;
 }
 
 // ============================================================
@@ -1239,6 +1381,9 @@ void RenderClock()
         !g_d2dFactory ||
         !g_dwriteFactory)
         return;
+
+    g_settings.strokeWidth =
+        ClampStrokeWidth(g_settings.strokeWidth);
 
     std::wstring time = GetCurrentTimeString();
 
@@ -1790,7 +1935,8 @@ HMENU CreateContextMenu()
     AddItem(
         strokeMenu,
         CMD_STROKE_NONE,
-        L"太さ: なし");
+        g_settings.strokeWidth == 0.0 ? 
+        L"✓ 太さ: なし" : L"太さ: なし");
 
     AddItem(
         strokeMenu,
@@ -1806,6 +1952,10 @@ HMENU CreateContextMenu()
         strokeMenu,
         CMD_STROKE_THICK,
         L"太さ: 太い (5.0pt)");
+
+    if (g_settings.strokeWidth == 1.5) CheckMenuItem(strokeMenu, CMD_STROKE_THIN, MF_BYCOMMAND | MF_CHECKED);
+    if (g_settings.strokeWidth == 3.0) CheckMenuItem(strokeMenu, CMD_STROKE_NORMAL, MF_BYCOMMAND | MF_CHECKED);
+    if (g_settings.strokeWidth == 5.0) CheckMenuItem(strokeMenu, CMD_STROKE_THICK, MF_BYCOMMAND | MF_CHECKED);
 
     AppendMenuW(
         strokeMenu,
@@ -1860,6 +2010,10 @@ HMENU CreateContextMenu()
         CMD_SIZE_LARGE,
         L"大 (96pt)");
 
+    if (g_settings.fontSize == 40.0) CheckMenuItem(sizeMenu, CMD_SIZE_SMALL, MF_BYCOMMAND | MF_CHECKED);
+    if (g_settings.fontSize == 64.0) CheckMenuItem(sizeMenu, CMD_SIZE_MEDIUM, MF_BYCOMMAND | MF_CHECKED);
+    if (g_settings.fontSize == 96.0) CheckMenuItem(sizeMenu, CMD_SIZE_LARGE, MF_BYCOMMAND | MF_CHECKED);
+
     AppendMenuW(
         menu,
         MF_POPUP,
@@ -1888,6 +2042,13 @@ HMENU CreateContextMenu()
         MF_SEPARATOR,
         0,
         nullptr);
+
+    AddItem(
+        menu,
+        CMD_AUTOSTART,
+        L"Windows起動時に実行");
+
+    if (g_autoStart) CheckMenuItem(menu, CMD_AUTOSTART, MF_BYCOMMAND | MF_CHECKED);
 
     // --------------------------------------------------------
     // Reset settings
@@ -2103,6 +2264,27 @@ void HandleCommand(UINT command)
         g_settings.italic = !g_settings.italic;
         InvalidateFontCache();
         break;
+
+    case CMD_AUTOSTART:
+    {
+        bool newState = !g_autoStart;
+
+        if (SetAutoStart(newState))
+        {
+            g_autoStart = newState;
+            SaveSettings();
+        }
+        else
+        {
+            MessageBoxW(
+                g_window,
+                L"自動起動の設定に失敗しました。",
+                APP_NAME,
+                MB_OK | MB_ICONWARNING);
+        }
+
+        return;
+    }
 
     // --------------------------------------------------------
     // Reset
