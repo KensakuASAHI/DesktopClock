@@ -94,6 +94,11 @@ struct Settings
     Color strokeColor = Color(255, 0, 0, 0);
 
     REAL strokeWidth = 3.0f;
+
+    // Shadow
+    REAL shadowOffsetX = 0.0f;
+    REAL shadowOffsetY = 2.0f;
+    BYTE shadowAlpha = 110;
 };
 
 struct FontCache
@@ -112,9 +117,18 @@ struct FontCache
 struct GeometryCache
 {
     ComPtr<ID2D1PathGeometry> geometry;
+
     std::wstring text;
+    std::wstring fontName;
+
     D2D1_RECT_F bounds = {};
+
+    REAL fontSize = -1.0f;
     REAL strokeWidth = -1.0f;
+
+    int fontWeight = -1;
+
+    bool italic = false;
     bool valid = false;
 };
 
@@ -126,6 +140,7 @@ struct BrushCache
     ARGB textColor = 0;
     ARGB strokeColor = 0;
     bool valid = false;
+    BYTE shadowAlpha = 0;
 };
 
 struct BitmapCache
@@ -150,6 +165,7 @@ HWND g_window = nullptr;
 ComPtr<ID2D1Factory> g_d2dFactory;
 ComPtr<IDWriteFactory> g_dwriteFactory;
 ComPtr<ID2D1DCRenderTarget> g_d2dRenderTarget;
+ComPtr<ID2D1StrokeStyle> g_strokeStyle;
 
 FontCache g_fontCache;
 GeometryCache g_geometryCache;
@@ -224,6 +240,25 @@ HRESULT InitializeDirect2D()
     hr = g_d2dFactory->CreateDCRenderTarget(
         &properties,
         g_d2dRenderTarget.GetAddressOf());
+
+    if (SUCCEEDED(hr))
+    {
+        D2D1_STROKE_STYLE_PROPERTIES strokeProperties =
+            D2D1::StrokeStyleProperties(
+                D2D1_CAP_STYLE_ROUND,   // startCap
+                D2D1_CAP_STYLE_ROUND,   // endCap
+                D2D1_CAP_STYLE_ROUND,   // dashCap
+                D2D1_LINE_JOIN_ROUND,   // lineJoin
+                10.0f,                  // miterLimit
+                D2D1_DASH_STYLE_SOLID,  // dashStyle
+                0.0f);                  // dashOffset
+
+        hr = g_d2dFactory->CreateStrokeStyle(
+            &strokeProperties,
+            nullptr,
+            0,
+            g_strokeStyle.GetAddressOf());
+    }
 
     return hr;
 }
@@ -314,12 +349,24 @@ HRESULT UpdateFontCache()
 HRESULT UpdateGeometryCache(
     const std::wstring& text)
 {
+    // --------------------------------------------------------
+    // Check cache
+    // --------------------------------------------------------
+
     if (g_geometryCache.valid &&
         g_geometryCache.text == text &&
+        g_geometryCache.fontName == g_settings.fontName &&
+        g_geometryCache.fontSize == g_settings.fontSize &&
+        g_geometryCache.fontWeight == g_settings.fontWeight &&
+        g_geometryCache.italic == g_settings.italic &&
         g_geometryCache.strokeWidth == g_settings.strokeWidth)
     {
         return S_OK;
     }
+
+    // --------------------------------------------------------
+    // Release old geometry
+    // --------------------------------------------------------
 
     g_geometryCache = GeometryCache();
 
@@ -331,6 +378,10 @@ HRESULT UpdateGeometryCache(
     if (count == 0)
         return E_INVALIDARG;
 
+    // --------------------------------------------------------
+    // Allocate glyph buffers
+    // --------------------------------------------------------
+
     std::vector<UINT32> codePoints(count);
     std::vector<UINT16> glyphIndices(count);
     std::vector<DWRITE_GLYPH_METRICS> metrics(count);
@@ -340,13 +391,22 @@ HRESULT UpdateGeometryCache(
     for (UINT32 i = 0; i < count; ++i)
         codePoints[i] = (UINT32)text[i];
 
-    HRESULT hr = g_fontCache.fontFace->GetGlyphIndices(
-        codePoints.data(),
-        count,
-        glyphIndices.data());
+    // --------------------------------------------------------
+    // Get glyph indices
+    // --------------------------------------------------------
+
+    HRESULT hr =
+        g_fontCache.fontFace->GetGlyphIndices(
+            codePoints.data(),
+            count,
+            glyphIndices.data());
 
     if (FAILED(hr))
         return hr;
+
+    // --------------------------------------------------------
+    // Get glyph metrics
+    // --------------------------------------------------------
 
     hr = g_fontCache.fontFace->GetDesignGlyphMetrics(
         glyphIndices.data(),
@@ -357,13 +417,24 @@ HRESULT UpdateGeometryCache(
     if (FAILED(hr))
         return hr;
 
+    // --------------------------------------------------------
+    // Font metrics
+    // --------------------------------------------------------
+
     DWRITE_FONT_METRICS fontMetrics = {};
 
     g_fontCache.fontFace->GetMetrics(&fontMetrics);
 
+    if (fontMetrics.designUnitsPerEm == 0)
+        return E_FAIL;
+
     FLOAT scale =
         g_settings.fontSize /
         fontMetrics.designUnitsPerEm;
+
+    // --------------------------------------------------------
+    // Glyph advances
+    // --------------------------------------------------------
 
     for (UINT32 i = 0; i < count; ++i)
     {
@@ -371,9 +442,12 @@ HRESULT UpdateGeometryCache(
             metrics[i].advanceWidth * scale;
 
         offsets[i].advanceOffset = 0.0f;
-
         offsets[i].ascenderOffset = 0.0f;
     }
+
+    // --------------------------------------------------------
+    // Create geometry
+    // --------------------------------------------------------
 
     hr = g_d2dFactory->CreatePathGeometry(
         g_geometryCache.geometry.GetAddressOf());
@@ -388,6 +462,10 @@ HRESULT UpdateGeometryCache(
 
     if (FAILED(hr))
         return hr;
+
+    // --------------------------------------------------------
+    // Generate glyph outlines
+    // --------------------------------------------------------
 
     hr = g_fontCache.fontFace->GetGlyphRunOutline(
         g_settings.fontSize,
@@ -407,6 +485,10 @@ HRESULT UpdateGeometryCache(
     if (FAILED(hr))
         return hr;
 
+    // --------------------------------------------------------
+    // Calculate bounds
+    // --------------------------------------------------------
+
     hr = g_geometryCache.geometry->GetBounds(
         nullptr,
         &g_geometryCache.bounds);
@@ -414,9 +496,27 @@ HRESULT UpdateGeometryCache(
     if (FAILED(hr))
         return hr;
 
+    // --------------------------------------------------------
+    // Save cache information
+    // --------------------------------------------------------
+
     g_geometryCache.text = text;
+
+    g_geometryCache.fontName =
+        g_settings.fontName;
+
+    g_geometryCache.fontSize =
+        g_settings.fontSize;
+
+    g_geometryCache.fontWeight =
+        g_settings.fontWeight;
+
+    g_geometryCache.italic =
+        g_settings.italic;
+
     g_geometryCache.strokeWidth =
         g_settings.strokeWidth;
+
     g_geometryCache.valid = true;
 
     return S_OK;
@@ -424,48 +524,88 @@ HRESULT UpdateGeometryCache(
 
 HRESULT UpdateBrushCache()
 {
+    if (!g_d2dRenderTarget)
+        return E_FAIL;
+
     ARGB textColor =
         g_settings.textColor.GetValue();
 
     ARGB strokeColor =
         g_settings.strokeColor.GetValue();
 
+    // --------------------------------------------------------
+    // Check cache
+    // --------------------------------------------------------
+
     if (g_brushCache.valid &&
         g_brushCache.textColor == textColor &&
-        g_brushCache.strokeColor == strokeColor)
+        g_brushCache.strokeColor == strokeColor &&
+        g_brushCache.textBrush &&
+        g_brushCache.strokeBrush &&
+        g_brushCache.shadowBrush &&
+        g_brushCache.shadowAlpha == g_settings.shadowAlpha)
     {
         return S_OK;
     }
 
+    // --------------------------------------------------------
+    // Release old brushes
+    // --------------------------------------------------------
+
     g_brushCache = BrushCache();
 
-    HRESULT hr = g_d2dRenderTarget->CreateSolidColorBrush(
+    HRESULT hr;
+
+    // --------------------------------------------------------
+    // Text brush
+    // --------------------------------------------------------
+
+    hr = g_d2dRenderTarget->CreateSolidColorBrush(
         ToD2DColor(g_settings.textColor),
         g_brushCache.textBrush.GetAddressOf());
 
     if (FAILED(hr))
         return hr;
 
+    // --------------------------------------------------------
+    // Stroke brush
+    // --------------------------------------------------------
+
     hr = g_d2dRenderTarget->CreateSolidColorBrush(
         ToD2DColor(g_settings.strokeColor),
         g_brushCache.strokeBrush.GetAddressOf());
 
     if (FAILED(hr))
+    {
+        g_brushCache = BrushCache();
         return hr;
+    }
+
+    // --------------------------------------------------------
+    // Shadow brush
+    // --------------------------------------------------------
 
     hr = g_d2dRenderTarget->CreateSolidColorBrush(
         D2D1::ColorF(
             0.0f,
             0.0f,
             0.0f,
-            110.0f / 255.0f),
+            g_settings.shadowAlpha / 255.0f),
         g_brushCache.shadowBrush.GetAddressOf());
 
     if (FAILED(hr))
+    {
+        g_brushCache = BrushCache();
         return hr;
+    }
+
+    // --------------------------------------------------------
+    // Save cache information
+    // --------------------------------------------------------
 
     g_brushCache.textColor = textColor;
     g_brushCache.strokeColor = strokeColor;
+
     g_brushCache.valid = true;
 
     return S_OK;
@@ -498,14 +638,36 @@ HRESULT UpdateBitmapCache(
     int height,
     HDC screenDC)
 {
+    // --------------------------------------------------------
+    // Validate parameters
+    // --------------------------------------------------------
+
+    if (!screenDC || width <= 0 || height <= 0)
+        return E_INVALIDARG;
+
+    // --------------------------------------------------------
+    // Check cache
+    // --------------------------------------------------------
+
     if (g_bitmapCache.valid &&
         g_bitmapCache.width == width &&
-        g_bitmapCache.height == height)
+        g_bitmapCache.height == height &&
+        g_bitmapCache.bitmap &&
+        g_bitmapCache.memoryDC &&
+        g_bitmapCache.pixels)
     {
         return S_OK;
     }
 
+    // --------------------------------------------------------
+    // Release old bitmap
+    // --------------------------------------------------------
+
     ReleaseBitmapCache();
+
+    // --------------------------------------------------------
+    // Create memory DC
+    // --------------------------------------------------------
 
     g_bitmapCache.memoryDC =
         CreateCompatibleDC(screenDC);
@@ -513,15 +675,29 @@ HRESULT UpdateBitmapCache(
     if (!g_bitmapCache.memoryDC)
         return HRESULT_FROM_WIN32(GetLastError());
 
+    // --------------------------------------------------------
+    // Create DIB section
+    // --------------------------------------------------------
+
     BITMAPINFO bitmapInfo = {};
 
     bitmapInfo.bmiHeader.biSize =
         sizeof(BITMAPINFOHEADER);
-    bitmapInfo.bmiHeader.biWidth = width;
-    bitmapInfo.bmiHeader.biHeight = -height;
-    bitmapInfo.bmiHeader.biPlanes = 1;
-    bitmapInfo.bmiHeader.biBitCount = 32;
-    bitmapInfo.bmiHeader.biCompression = BI_RGB;
+
+    bitmapInfo.bmiHeader.biWidth =
+        width;
+
+    bitmapInfo.bmiHeader.biHeight =
+        -height;
+
+    bitmapInfo.bmiHeader.biPlanes =
+        1;
+
+    bitmapInfo.bmiHeader.biBitCount =
+        32;
+
+    bitmapInfo.bmiHeader.biCompression =
+        BI_RGB;
 
     g_bitmapCache.bitmap = CreateDIBSection(
         screenDC,
@@ -538,21 +714,30 @@ HRESULT UpdateBitmapCache(
         return E_FAIL;
     }
 
-    g_bitmapCache.oldBitmap =
-        (HBITMAP)SelectObject(
-            g_bitmapCache.memoryDC,
-            g_bitmapCache.bitmap);
+    // --------------------------------------------------------
+    // Select bitmap
+    // --------------------------------------------------------
 
-    if (!g_bitmapCache.oldBitmap ||
-        g_bitmapCache.oldBitmap == HGDI_ERROR)
+    HGDIOBJ oldObject = SelectObject(
+        g_bitmapCache.memoryDC,
+        g_bitmapCache.bitmap);
+
+    if (!oldObject || oldObject == HGDI_ERROR)
     {
-        g_bitmapCache.oldBitmap = nullptr;
         ReleaseBitmapCache();
         return E_FAIL;
     }
 
+    g_bitmapCache.oldBitmap =
+        (HBITMAP)oldObject;
+
+    // --------------------------------------------------------
+    // Save cache information
+    // --------------------------------------------------------
+
     g_bitmapCache.width = width;
     g_bitmapCache.height = height;
+
     g_bitmapCache.valid = true;
 
     return S_OK;
@@ -572,6 +757,8 @@ void ReleaseRendering()
     // Bitmap and DC
     ReleaseBitmapCache();
 
+    g_strokeStyle.Reset();
+
     // Direct2D
     g_d2dRenderTarget.Reset();
 
@@ -579,206 +766,6 @@ void ReleaseRendering()
     g_dwriteFactory.Reset();
 
     g_d2dFactory.Reset();
-}
-
-HRESULT CreateClockGeometry(
-    const std::wstring& text,
-    ID2D1PathGeometry** outputGeometry,
-    D2D1_RECT_F* outputBounds)
-{
-    if (!outputGeometry || !outputBounds)
-        return E_INVALIDARG;
-
-    *outputGeometry = nullptr;
-
-    // --------------------------------------------------------
-    // Font collection
-    // --------------------------------------------------------
-
-    ComPtr<IDWriteFontCollection> collection;
-
-    HRESULT hr = g_dwriteFactory->GetSystemFontCollection(
-        collection.GetAddressOf());
-
-    if (FAILED(hr))
-        return hr;
-
-    UINT32 familyIndex = 0;
-    BOOL exists = FALSE;
-
-    hr = collection->FindFamilyName(
-        g_settings.fontName.c_str(),
-        &familyIndex,
-        &exists);
-
-    if (FAILED(hr) || !exists)
-    {
-        hr = collection->FindFamilyName(
-            L"Segoe UI",
-            &familyIndex,
-            &exists);
-
-        if (FAILED(hr) || !exists)
-            return E_FAIL;
-    }
-
-    // --------------------------------------------------------
-    // Font family
-    // --------------------------------------------------------
-
-    ComPtr<IDWriteFontFamily> family;
-
-    hr = collection->GetFontFamily(
-        familyIndex,
-        family.GetAddressOf());
-
-    if (FAILED(hr))
-        return hr;
-
-    // --------------------------------------------------------
-    // Font
-    // --------------------------------------------------------
-
-    ComPtr<IDWriteFont> font;
-
-    hr = family->GetFirstMatchingFont(
-        GetDWriteWeight(),
-        DWRITE_FONT_STRETCH_NORMAL,
-        GetDWriteStyle(),
-        font.GetAddressOf());
-
-    if (FAILED(hr))
-        return hr;
-
-    // --------------------------------------------------------
-    // Font face
-    // --------------------------------------------------------
-
-    ComPtr<IDWriteFontFace> fontFace;
-
-    hr = font->CreateFontFace(
-        fontFace.GetAddressOf());
-
-    if (FAILED(hr))
-        return hr;
-
-    // --------------------------------------------------------
-    // Convert characters to glyph indices
-    // --------------------------------------------------------
-
-    UINT32 count = (UINT32)text.size();
-
-    if (count == 0)
-        return E_INVALIDARG;
-
-    std::vector<UINT32> codePoints(count);
-
-    std::vector<UINT16> glyphIndices(count);
-
-    std::vector<FLOAT> advances(count);
-
-    std::vector<DWRITE_GLYPH_OFFSET> offsets(count);
-
-    for (UINT32 i = 0; i < count; ++i)
-        codePoints[i] = (UINT32)text[i];
-
-    hr = fontFace->GetGlyphIndices(
-        codePoints.data(),
-        count,
-        glyphIndices.data());
-
-    if (FAILED(hr))
-        return hr;
-
-    // --------------------------------------------------------
-    // Glyph metrics
-    // --------------------------------------------------------
-
-    std::vector<DWRITE_GLYPH_METRICS> glyphMetrics(count);
-
-    hr = fontFace->GetDesignGlyphMetrics(
-        glyphIndices.data(),
-        count,
-        glyphMetrics.data(),
-        FALSE);
-
-    if (FAILED(hr))
-        return hr;
-
-    DWRITE_FONT_METRICS fontMetrics = {};
-
-    fontFace->GetMetrics(&fontMetrics);
-
-    FLOAT emSize = g_settings.fontSize;
-
-    FLOAT scale =
-        emSize / fontMetrics.designUnitsPerEm;
-
-    for (UINT32 i = 0; i < count; ++i)
-    {
-        advances[i] =
-            glyphMetrics[i].advanceWidth * scale;
-
-        offsets[i].advanceOffset = 0.0f;
-        offsets[i].ascenderOffset = 0.0f;
-    }
-
-    // --------------------------------------------------------
-    // Create geometry
-    // --------------------------------------------------------
-
-    ComPtr<ID2D1PathGeometry> geometry;
-
-    hr = g_d2dFactory->CreatePathGeometry(
-        geometry.GetAddressOf());
-
-    if (FAILED(hr))
-        return hr;
-
-    ComPtr<ID2D1GeometrySink> sink;
-
-    hr = geometry->Open(
-        sink.GetAddressOf());
-
-    if (FAILED(hr))
-        return hr;
-
-    // --------------------------------------------------------
-    // Glyph run
-    // --------------------------------------------------------
-
-    hr = fontFace->GetGlyphRunOutline(
-        emSize,
-        glyphIndices.data(),
-        advances.data(),
-        offsets.data(),
-        count,
-        FALSE,
-        FALSE,
-        sink.Get());
-
-    if (FAILED(hr))
-        return hr;
-
-    hr = sink->Close();
-
-    if (FAILED(hr))
-        return hr;
-
-    // --------------------------------------------------------
-    // Geometry bounds
-    // --------------------------------------------------------
-
-    hr = geometry->GetBounds(
-        nullptr,
-        outputBounds);
-
-    if (FAILED(hr))
-        return hr;
-
-    *outputGeometry = geometry.Detach();
-
-    return S_OK;
 }
 
 ComPtr<IDWriteTextFormat> CreateClockTextFormat()
@@ -911,6 +898,39 @@ void SaveSettings()
         L"StrokeColor",
         buffer,
         g_iniPath.c_str());
+
+    swprintf_s(
+        buffer,
+        L"%.2f",
+        g_settings.shadowOffsetX);
+
+    WritePrivateProfileStringW(
+        L"Shadow",
+        L"OffsetX",
+        buffer,
+        g_iniPath.c_str());
+
+    swprintf_s(
+        buffer,
+        L"%.2f",
+        g_settings.shadowOffsetY);
+
+    WritePrivateProfileStringW(
+        L"Shadow",
+        L"OffsetY",
+        buffer,
+        g_iniPath.c_str());
+
+    swprintf_s(
+        buffer,
+        L"%d",
+        g_settings.shadowAlpha);
+
+    WritePrivateProfileStringW(
+        L"Shadow",
+        L"Alpha",
+        buffer,
+        g_iniPath.c_str());
 }
 
 // ============================================================
@@ -1013,6 +1033,38 @@ void LoadSettings()
 
     g_settings.strokeColor =
         Color((ARGB)wcstoul(buffer, nullptr, 16));
+
+    GetPrivateProfileStringW(
+        L"Shadow",
+        L"OffsetX",
+        L"0",
+        buffer,
+        256,
+        g_iniPath.c_str());
+
+    g_settings.shadowOffsetX =
+        std::clamp((REAL)_wtof(buffer), -20.0f, 20.0f);
+
+    GetPrivateProfileStringW(
+        L"Shadow",
+        L"OffsetY",
+        L"2",
+        buffer,
+        256,
+        g_iniPath.c_str());
+
+    g_settings.shadowOffsetY =
+        std::clamp((REAL)_wtof(buffer), -20.0f, 20.0f);
+
+    int shadowAlpha = GetPrivateProfileIntW(
+        L"Shadow",
+        L"Alpha",
+        110,
+        g_iniPath.c_str());
+
+    g_settings.shadowAlpha =
+        static_cast<BYTE>(
+            std::clamp(shadowAlpha, 0, 255));
 }
 
 // ============================================================
@@ -1136,6 +1188,50 @@ std::wstring GetCurrentTimeString()
 // Clock rendering
 // ============================================================
 
+HRESULT RecreateRenderTarget()
+{
+    // --------------------------------------------------------
+    // Validate factory
+    // --------------------------------------------------------
+
+    if (!g_d2dFactory)
+        return E_FAIL;
+
+    // --------------------------------------------------------
+    // Release target-dependent resources
+    // --------------------------------------------------------
+
+    g_brushCache = BrushCache();
+
+    // --------------------------------------------------------
+    // Release old target
+    // --------------------------------------------------------
+
+    g_d2dRenderTarget.Reset();
+
+    // --------------------------------------------------------
+    // Create new target
+    // --------------------------------------------------------
+
+    D2D1_RENDER_TARGET_PROPERTIES properties =
+        D2D1::RenderTargetProperties();
+
+    properties.pixelFormat.format =
+        DXGI_FORMAT_B8G8R8A8_UNORM;
+
+    properties.pixelFormat.alphaMode =
+        D2D1_ALPHA_MODE_PREMULTIPLIED;
+
+    properties.usage =
+        D2D1_RENDER_TARGET_USAGE_NONE;
+
+    HRESULT hr = g_d2dFactory->CreateDCRenderTarget(
+        &properties,
+        g_d2dRenderTarget.GetAddressOf());
+
+    return hr;
+}
+
 void RenderClock()
 {
     if (!g_window ||
@@ -1248,22 +1344,20 @@ void RenderClock()
     }
 
     // --------------------------------------------------------
-    // Clear bitmap
-    // --------------------------------------------------------
-
-    ZeroMemory(
-        g_bitmapCache.pixels,
-        (size_t)width * height * 4);
-
-    // --------------------------------------------------------
     // Begin drawing
     // --------------------------------------------------------
 
     g_d2dRenderTarget->BeginDraw();
 
+    // 図形のアンチエイリアス
     g_d2dRenderTarget->SetAntialiasMode(
         D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
 
+    // 描画品質
+    g_d2dRenderTarget->SetTextAntialiasMode(
+        D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+
+    // 背景を透明にする
     g_d2dRenderTarget->Clear(
         D2D1::ColorF(0, 0, 0, 0));
 
@@ -1273,17 +1367,20 @@ void RenderClock()
 
     g_d2dRenderTarget->SetTransform(
         D2D1::Matrix3x2F::Translation(
-            offsetX,
-            offsetY + 2.0f));
+            offsetX + g_settings.shadowOffsetX,
+            offsetY + g_settings.shadowOffsetY));
 
+    // Shadow outline
     if (g_settings.strokeWidth > 0.0f)
     {
         g_d2dRenderTarget->DrawGeometry(
             g_geometryCache.geometry.Get(),
             g_brushCache.shadowBrush.Get(),
-            g_settings.strokeWidth + 2.0f);
+            g_settings.strokeWidth + 2.0f,
+            g_strokeStyle.Get());
     }
 
+    // Shadow fill
     g_d2dRenderTarget->FillGeometry(
         g_geometryCache.geometry.Get(),
         g_brushCache.shadowBrush.Get());
@@ -1302,7 +1399,8 @@ void RenderClock()
         g_d2dRenderTarget->DrawGeometry(
             g_geometryCache.geometry.Get(),
             g_brushCache.strokeBrush.Get(),
-            g_settings.strokeWidth);
+            g_settings.strokeWidth,
+            g_strokeStyle.Get());
     }
 
     // --------------------------------------------------------
@@ -1325,31 +1423,8 @@ void RenderClock()
 
     if (hr == D2DERR_RECREATE_TARGET)
     {
-        // Release target-dependent resources.
-        g_brushCache = BrushCache();
-
-        g_d2dRenderTarget.Reset();
-
-        // Recreate render target.
-        D2D1_RENDER_TARGET_PROPERTIES properties =
-            D2D1::RenderTargetProperties();
-
-        properties.pixelFormat.format =
-            DXGI_FORMAT_B8G8R8A8_UNORM;
-
-        properties.pixelFormat.alphaMode =
-            D2D1_ALPHA_MODE_PREMULTIPLIED;
-
-        HRESULT recreateHR =
-            g_d2dFactory->CreateDCRenderTarget(
-                &properties,
-                g_d2dRenderTarget.GetAddressOf());
-
         ReleaseDC(nullptr, screenDC);
-
-        if (SUCCEEDED(recreateHR))
-            RenderClock();
-
+        RecreateRenderTarget();
         return;
     }
 
@@ -1396,16 +1471,6 @@ void RenderClock()
 
     if (result)
     {
-        SetWindowPos(
-            g_window,
-            HWND_TOPMOST,
-            g_settings.x,
-            g_settings.y,
-            width,
-            height,
-            SWP_NOACTIVATE |
-            SWP_SHOWWINDOW);
-
         g_lastTime = time;
     }
 
@@ -1917,7 +1982,7 @@ void ShowAbout()
     MessageBoxW(
         g_window,
         L"DesktopClock for Windows\n\n"
-        L"Native Win32 / GDI+ Desktop Clock",
+        L"Native Win32 / DirectWrite & Direct2D Desktop Clock",
         L"DesktopClock について",
         MB_OK | MB_ICONINFORMATION);
 }
@@ -2259,8 +2324,6 @@ LRESULT CALLBACK WindowProc(
         g_settings.x = rect.left;
         g_settings.y = rect.top;
 
-        SaveSettings();
-
         return 0;
     }
 
@@ -2298,6 +2361,36 @@ LRESULT CALLBACK WindowProc(
         RenderClock();
 
         return 0;
+
+    // --------------------------------------------------------
+    // DPI changed
+    // --------------------------------------------------------
+
+    case WM_DPICHANGED:
+    {
+        RECT* suggestedRect =
+            reinterpret_cast<RECT*>(lParam);
+
+        SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            suggestedRect->left,
+            suggestedRect->top,
+            suggestedRect->right - suggestedRect->left,
+            suggestedRect->bottom - suggestedRect->top,
+            SWP_NOACTIVATE);
+
+        // Rebuild rendering resources
+        InvalidateFontCache();
+        InvalidateGeometryCache();
+        InvalidateBrushCache();
+
+        g_lastTime.clear();
+
+        RenderClock();
+
+        return 0;
+    }
 
     // --------------------------------------------------------
     // Resume from sleep
@@ -2362,6 +2455,7 @@ LRESULT CALLBACK WindowProc(
         return 0;
     }
 */
+
     // --------------------------------------------------------
     // Close window
     // --------------------------------------------------------
@@ -2417,6 +2511,10 @@ int WINAPI wWinMain(
     // --------------------------------------------------------
     // Global initialization
     // --------------------------------------------------------
+
+    // DPI awareness
+    SetProcessDpiAwarenessContext(
+        DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
     g_instance = instance;
 
@@ -2551,7 +2649,7 @@ int WINAPI wWinMain(
     SetTimer(
         g_window,
         CLOCK_TIMER_ID,
-        50,
+        100,
         nullptr);
 
     // --------------------------------------------------------
