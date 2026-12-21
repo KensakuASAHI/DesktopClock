@@ -4,7 +4,6 @@
 #define NOMINMAX
 
 #include <windows.h>
-#include <windowsx.h>
 #include <commdlg.h>
 #include <shellapi.h>
 #include <d2d1.h>
@@ -15,16 +14,9 @@
 #include <cmath>
 #include <algorithm>
 #include <vector>
-#include <memory>
-#include <cstdlib>
 
 #include <shlobj.h>
 #include <shobjidl.h>
-
-#include <gdiplus.h>
-#pragma comment(lib, "gdiplus.lib")
-using namespace Gdiplus;
-ULONG_PTR g_gdiplusToken = 0;
 
 
 #pragma comment(lib, "d2d1.lib")
@@ -34,9 +26,47 @@ ULONG_PTR g_gdiplusToken = 0;
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "gdi32.lib")
 #pragma comment(lib, "ole32.lib")
-#pragma comment(lib, "shell32.lib")
 
 using Microsoft::WRL::ComPtr;
+
+using REAL = float;
+using ARGB = DWORD;
+
+struct Color
+{
+    BYTE a = 255;
+    BYTE r = 255;
+    BYTE g = 255;
+    BYTE b = 255;
+
+    Color() = default;
+
+    Color(BYTE alpha, BYTE red, BYTE green, BYTE blue)
+        : a(alpha), r(red), g(green), b(blue)
+    {
+    }
+
+    explicit Color(ARGB value)
+    {
+        a = (BYTE)((value >> 24) & 0xFF);
+        r = (BYTE)((value >> 16) & 0xFF);
+        g = (BYTE)((value >> 8) & 0xFF);
+        b = (BYTE)(value & 0xFF);
+    }
+
+    BYTE GetA() const { return a; }
+    BYTE GetR() const { return r; }
+    BYTE GetG() const { return g; }
+    BYTE GetB() const { return b; }
+
+    ARGB GetValue() const
+    {
+        return ((ARGB)a << 24) |
+            ((ARGB)r << 16) |
+            ((ARGB)g << 8) |
+            (ARGB)b;
+    }
+};
 
 // ============================================================
 // DesktopClock
@@ -193,13 +223,6 @@ std::wstring g_lastTime;
 // ============================================================
 // Utility
 // ============================================================
-
-DWRITE_FONT_STYLE GetDWriteStyle()
-{
-    return g_settings.italic
-        ? DWRITE_FONT_STYLE_ITALIC
-        : DWRITE_FONT_STYLE_NORMAL;
-}
 
 D2D1_COLOR_F ToD2DColor(const Color& color)
 {
@@ -787,25 +810,6 @@ void ReleaseRendering()
     g_d2dFactory.Reset();
 }
 
-ComPtr<IDWriteTextFormat> CreateClockTextFormat()
-{
-    ComPtr<IDWriteTextFormat> format;
-
-    HRESULT hr = g_dwriteFactory->CreateTextFormat(
-        g_settings.fontName.c_str(),
-        nullptr,
-        GetDWriteWeight(),
-        GetDWriteStyle(),
-        DWRITE_FONT_STRETCH_NORMAL,
-        g_settings.fontSize,
-        L"ja-JP",
-        format.GetAddressOf());
-
-    if (FAILED(hr))
-        return nullptr;
-
-    return format;
-}
 
 std::wstring GetIniPath()
 {
@@ -1208,11 +1212,6 @@ void LoadSettings()
         GetFileAttributesW(shortcutPath.c_str())
         != INVALID_FILE_ATTRIBUTES;
 }
-
-// ============================================================
-// End of Part 1
-// Next: Monitor handling and GDI+ rendering
-// ============================================================
 
 
 // ============================================================
@@ -1666,11 +1665,6 @@ void UpdateClock()
     }
 }
 
-// ============================================================
-// End of Part 2
-// Next: Color picker, font dialog and menus
-// ============================================================
-
 
 // ============================================================
 // Color selection
@@ -1764,9 +1758,15 @@ void ChooseFontDialog()
         g_settings.fontName.c_str(),
         _TRUNCATE);
 
+    // 現在のDPIを取得
+    UINT dpi = GetDpiForWindow(g_window);
+
+    // ポイントからピクセルへ変換
     logFont.lfHeight =
-        -(int)(
-            g_settings.fontSize * 96.0f / 72.0f);
+        -MulDiv(
+            (int)std::round(g_settings.fontSize * 10.0f),
+            dpi,
+            720);
 
     logFont.lfWeight =
         g_settings.fontWeight;
@@ -1785,9 +1785,6 @@ void ChooseFontDialog()
     dialog.lStructSize = sizeof(dialog);
     dialog.hwndOwner = g_window;
     dialog.lpLogFont = &logFont;
-
-    dialog.iPointSize =
-        (int)(g_settings.fontSize * 10.0f);
 
     dialog.Flags =
         CF_SCREENFONTS |
@@ -1816,9 +1813,10 @@ void ChooseFontDialog()
     // --------------------------------------------------------
 
     g_settings.fontSize =
-        std::max(
-            1.0f,
-            (REAL)(dialog.iPointSize / 10.0f));
+        std::clamp(
+            (REAL)dialog.iPointSize / 10.0f,
+            6.0f,
+            300.0f);
 
     // --------------------------------------------------------
     // Save font weight
@@ -2028,14 +2026,6 @@ HMENU CreateContextMenu()
         menu,
         CMD_FONT,
         L"フォントを選択...");
-    /*
-    AddItem(
-        menu,
-        CMD_FONT_ITALIC,
-        g_settings.italic
-        ? L"斜体: ON"
-        : L"斜体: OFF");
-    */
 
     AppendMenuW(
         menu,
@@ -2085,11 +2075,6 @@ HMENU CreateContextMenu()
 
     return menu;
 }
-
-// ============================================================
-// End of Part 3
-// Next: Menu commands, tray icon and window procedure
-// ============================================================
 
 
 // ============================================================
@@ -2479,6 +2464,9 @@ LRESULT CALLBACK WindowProc(
 
     case WM_RBUTTONUP:
     {
+        ShowContextMenu();
+        return 0;
+    
         POINT point;
         GetCursorPos(&point);
         
@@ -2617,28 +2605,6 @@ LRESULT CALLBACK WindowProc(
         return 0;
 
     // --------------------------------------------------------
-    // Right-click on clock window
-    // --------------------------------------------------------
-/*
-    case WM_CONTEXTMENU:
-    {
-        POINT point = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
-        if (point.x == -1 && point.y == -1)
-        {
-            GetCursorPos(&point);
-        }
-        HMENU menu = CreateContextMenu();
-        if (menu)
-        {
-            SetForegroundWindow(hwnd);
-            TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_LEFTALIGN | TPM_TOPALIGN, point.x, point.y, 0, hwnd, nullptr);
-            PostMessageW(hwnd, WM_NULL, 0, 0);
-        }
-        return 0;
-    }
-*/
-
-    // --------------------------------------------------------
     // Close window
     // --------------------------------------------------------
 
@@ -2673,11 +2639,6 @@ LRESULT CALLBACK WindowProc(
         wParam,
         lParam);
 }
-
-// ============================================================
-// End of Part 4
-// Next: WinMain and application initialization
-// ============================================================
 
 
 // ============================================================
@@ -2763,8 +2724,6 @@ int WINAPI wWinMain(
             APP_NAME,
             MB_OK | MB_ICONERROR);
 
-        GdiplusShutdown(g_gdiplusToken);
-
         return 1;
     }
 
@@ -2803,8 +2762,6 @@ int WINAPI wWinMain(
             L"時計ウィンドウの作成に失敗しました。",
             APP_NAME,
             MB_OK | MB_ICONERROR);
-
-        GdiplusShutdown(g_gdiplusToken);
 
         return 1;
     }
@@ -2866,13 +2823,6 @@ int WINAPI wWinMain(
     // --------------------------------------------------------
 
     SaveSettings();
-
-    // --------------------------------------------------------
-    // GDI+ shutdown
-    // --------------------------------------------------------
-
-    GdiplusShutdown(
-        g_gdiplusToken);
 
     return (int)message.wParam;
 }
