@@ -162,6 +162,10 @@ struct GeometryCache
     REAL fontSize = -1.0f;
     REAL strokeWidth = -1.0f;
 
+    // フォント基準位置
+    REAL ascent = 0.0f;
+    REAL descent = 0.0f;
+
     int fontWeight = -1;
 
     bool italic = false;
@@ -473,6 +477,13 @@ HRESULT UpdateGeometryCache(
     FLOAT scale =
         g_settings.fontSize /
         fontMetrics.designUnitsPerEm;
+
+    // フォントの垂直メトリクス
+    g_geometryCache.ascent =
+        fontMetrics.ascent * scale;
+
+    g_geometryCache.descent =
+        fontMetrics.descent * scale;
 
     // --------------------------------------------------------
     // Glyph advances
@@ -1413,8 +1424,10 @@ void RenderClock()
     REAL textWidth =
         bounds.right - bounds.left;
 
+    // 高さはフォントメトリクスを基準に固定
     REAL textHeight =
-        bounds.bottom - bounds.top;
+        g_geometryCache.ascent +
+        g_geometryCache.descent;
 
     int width = (int)ceil(
         textWidth + margin * 2.0f + 8.0f);
@@ -1426,9 +1439,25 @@ void RenderClock()
 
     height = std::max(height, 50);
 
+    // 描画位置
     REAL offsetX = margin - bounds.left;
 
-    REAL offsetY = margin - bounds.top;
+    // ベースライン位置を固定
+    REAL offsetY = margin + g_geometryCache.ascent;
+
+    wchar_t debug[256];
+
+    swprintf_s(
+        debug,
+        L"Time=%s, Top=%.4f, Bottom=%.4f, Height=%.4f, OffsetY=%.4f\n",
+        time.c_str(),
+        bounds.top,
+        bounds.bottom,
+        textHeight,
+        offsetY
+    );
+
+    OutputDebugStringW(debug);
 
     // --------------------------------------------------------
     // Screen DC
@@ -2788,7 +2817,7 @@ int WINAPI wWinMain(
     SetTimer(
         g_window,
         CLOCK_TIMER_ID,
-        100,
+        1000,
         nullptr);
 
     // --------------------------------------------------------
