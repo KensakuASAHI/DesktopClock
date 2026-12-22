@@ -77,6 +77,7 @@ constexpr wchar_t APP_NAME[] = L"DesktopClock";
 constexpr UINT WM_TRAY = WM_APP + 1;
 constexpr int CLOCK_TIMER_ID = 1;
 
+
 // Menu IDs
 constexpr int CMD_TEXT_WHITE = 2001;
 constexpr int CMD_TEXT_BLACK = 2002;
@@ -139,11 +140,10 @@ struct Settings
 
 struct FontCache
 {
-    ComPtr<IDWriteFontCollection> collection;
-    ComPtr<IDWriteFontFamily> family;
-    ComPtr<IDWriteFont> font;
     ComPtr<IDWriteFontFace> fontFace;
+
     std::wstring fontName;
+
     int weight = -1;
     bool italic = false;
     REAL fontSize = -1.0f;
@@ -155,20 +155,20 @@ struct GeometryCache
     ComPtr<ID2D1PathGeometry> geometry;
 
     std::wstring text;
-    std::wstring fontName;
+    //std::wstring fontName;
 
     D2D1_RECT_F bounds = {};
 
-    REAL fontSize = -1.0f;
+    //REAL fontSize = -1.0f;
     REAL strokeWidth = -1.0f;
 
     // フォント基準位置
     REAL ascent = 0.0f;
     REAL descent = 0.0f;
 
-    int fontWeight = -1;
+    //int fontWeight = -1;
 
-    bool italic = false;
+    //bool italic = false;
     bool valid = false;
 };
 
@@ -193,10 +193,6 @@ struct BitmapCache
     // 確保済みビットマップのサイズ
     int width = 0;
     int height = 0;
-
-    // 現在の描画領域
-    int renderWidth = 0;
-    int renderHeight = 0;
 
     bool valid = false;
 };
@@ -328,6 +324,10 @@ DWRITE_FONT_WEIGHT GetDWriteWeight()
 
 HRESULT UpdateFontCache()
 {
+    ComPtr<IDWriteFontCollection> collection;
+    ComPtr<IDWriteFontFamily> family;
+    ComPtr<IDWriteFont> font;
+
     if (g_fontCache.valid &&
         g_fontCache.fontName == g_settings.fontName &&
         g_fontCache.weight == g_settings.fontWeight &&
@@ -340,7 +340,7 @@ HRESULT UpdateFontCache()
     g_fontCache = FontCache();
 
     HRESULT hr = g_dwriteFactory->GetSystemFontCollection(
-        g_fontCache.collection.GetAddressOf());
+        collection.GetAddressOf());
 
     if (FAILED(hr))
         return hr;
@@ -348,14 +348,14 @@ HRESULT UpdateFontCache()
     UINT32 familyIndex = 0;
     BOOL exists = FALSE;
 
-    hr = g_fontCache.collection->FindFamilyName(
+    hr = collection->FindFamilyName(
         g_settings.fontName.c_str(),
         &familyIndex,
         &exists);
 
     if (FAILED(hr) || !exists)
     {
-        hr = g_fontCache.collection->FindFamilyName(
+        hr = collection->FindFamilyName(
             L"Segoe UI",
             &familyIndex,
             &exists);
@@ -364,25 +364,25 @@ HRESULT UpdateFontCache()
             return E_FAIL;
     }
 
-    hr = g_fontCache.collection->GetFontFamily(
+    hr = collection->GetFontFamily(
         familyIndex,
-        g_fontCache.family.GetAddressOf());
+        family.GetAddressOf());
 
     if (FAILED(hr))
         return hr;
 
-    hr = g_fontCache.family->GetFirstMatchingFont(
+    hr = family->GetFirstMatchingFont(
         GetDWriteWeight(),
         DWRITE_FONT_STRETCH_NORMAL,
         g_settings.italic
         ? DWRITE_FONT_STYLE_ITALIC
         : DWRITE_FONT_STYLE_NORMAL,
-        g_fontCache.font.GetAddressOf());
+        font.GetAddressOf());
 
     if (FAILED(hr))
         return hr;
 
-    hr = g_fontCache.font->CreateFontFace(
+    hr = font->CreateFontFace(
         g_fontCache.fontFace.GetAddressOf());
 
     if (FAILED(hr))
@@ -408,10 +408,6 @@ HRESULT UpdateGeometryCache(
 
     if (g_geometryCache.valid &&
         g_geometryCache.text == text &&
-        g_geometryCache.fontName == g_settings.fontName &&
-        g_geometryCache.fontSize == g_settings.fontSize &&
-        g_geometryCache.fontWeight == g_settings.fontWeight &&
-        g_geometryCache.italic == g_settings.italic &&
         g_geometryCache.strokeWidth == g_settings.strokeWidth)
     {
         return S_OK;
@@ -562,18 +558,6 @@ HRESULT UpdateGeometryCache(
 
     g_geometryCache.text = text;
 
-    g_geometryCache.fontName =
-        g_settings.fontName;
-
-    g_geometryCache.fontSize =
-        g_settings.fontSize;
-
-    g_geometryCache.fontWeight =
-        g_settings.fontWeight;
-
-    g_geometryCache.italic =
-        g_settings.italic;
-
     g_geometryCache.strokeWidth =
         g_settings.strokeWidth;
 
@@ -716,9 +700,6 @@ HRESULT UpdateBitmapCache(
         g_bitmapCache.width >= width &&
         g_bitmapCache.height >= height)
     {
-        g_bitmapCache.renderWidth = width;
-        g_bitmapCache.renderHeight = height;
-
         return S_OK;
     }
 
@@ -742,8 +723,8 @@ HRESULT UpdateBitmapCache(
     // Allocate bitmap with some extra capacity
     // --------------------------------------------------------
 
-    constexpr int EXTRA_WIDTH = 64;
-    constexpr int EXTRA_HEIGHT = 32;
+    constexpr int EXTRA_WIDTH = 16;
+    constexpr int EXTRA_HEIGHT = 8;
 
     int bitmapWidth = width + EXTRA_WIDTH;
     int bitmapHeight = height + EXTRA_HEIGHT;
@@ -805,9 +786,6 @@ HRESULT UpdateBitmapCache(
 
     g_bitmapCache.width = bitmapWidth;
     g_bitmapCache.height = bitmapHeight;
-
-    g_bitmapCache.renderWidth = width;
-    g_bitmapCache.renderHeight = height;
 
     g_bitmapCache.valid = true;
 
@@ -1402,6 +1380,7 @@ HRESULT RecreateRenderTarget()
     return hr;
 }
 
+
 void RenderClock()
 {
     if (!g_window ||
@@ -1488,6 +1467,7 @@ void RenderClock()
         return;
     }
 
+
     // --------------------------------------------------------
     // Bind Direct2D target
     // --------------------------------------------------------
@@ -1539,6 +1519,7 @@ void RenderClock()
     g_d2dRenderTarget->Clear(
         D2D1::ColorF(0, 0, 0, 0));
 
+
     // --------------------------------------------------------
     // Shadow
     // --------------------------------------------------------
@@ -1558,10 +1539,12 @@ void RenderClock()
             g_strokeStyle.Get());
     }
 
+
     // Shadow fill
     g_d2dRenderTarget->FillGeometry(
         g_geometryCache.geometry.Get(),
         g_brushCache.shadowBrush.Get());
+
 
     // --------------------------------------------------------
     // Outline
@@ -1581,6 +1564,7 @@ void RenderClock()
             g_strokeStyle.Get());
     }
 
+    
     // --------------------------------------------------------
     // Text
     // --------------------------------------------------------
@@ -1589,7 +1573,11 @@ void RenderClock()
         g_geometryCache.geometry.Get(),
         g_brushCache.textBrush.Get());
 
+
+    // --------------------------------------------------------
     // Restore transform
+    // --------------------------------------------------------
+
     g_d2dRenderTarget->SetTransform(
         D2D1::Matrix3x2F::Identity());
 
@@ -1611,6 +1599,7 @@ void RenderClock()
         ReleaseDC(nullptr, screenDC);
         return;
     }
+
 
     // --------------------------------------------------------
     // Update layered window
@@ -1646,6 +1635,7 @@ void RenderClock()
         0,
         &blend,
         ULW_ALPHA);
+
 
     if (result)
     {
@@ -2149,6 +2139,10 @@ void ResetSettings()
 {
     g_settings = Settings();
 
+    InvalidateFontCache();
+    InvalidateGeometryCache();
+    InvalidateBrushCache();
+
     RenderClock();
     SaveSettings();
 }
@@ -2499,19 +2493,6 @@ LRESULT CALLBACK WindowProc(
     case WM_RBUTTONUP:
     {
         ShowContextMenu();
-        return 0;
-    
-        POINT point;
-        GetCursorPos(&point);
-        
-        HMENU menu = CreateContextMenu();
-        if (menu)
-        {
-            SetForegroundWindow(hwnd);
-            TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_LEFTALIGN | TPM_TOPALIGN, point.x, point.y, 0, hwnd, nullptr);
-            DestroyMenu(menu);
-            PostMessageW(hwnd, WM_NULL, 0, 0);
-        }
         return 0;
     }
 
