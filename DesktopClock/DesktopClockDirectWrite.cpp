@@ -189,8 +189,15 @@ struct BitmapCache
     HBITMAP oldBitmap = nullptr;
     HDC memoryDC = nullptr;
     void* pixels = nullptr;
+
+    // 確保済みビットマップのサイズ
     int width = 0;
     int height = 0;
+
+    // 現在の描画領域
+    int renderWidth = 0;
+    int renderHeight = 0;
+
     bool valid = false;
 };
 
@@ -699,16 +706,19 @@ HRESULT UpdateBitmapCache(
         return E_INVALIDARG;
 
     // --------------------------------------------------------
-    // Check cache
+    // Reuse existing bitmap
     // --------------------------------------------------------
 
     if (g_bitmapCache.valid &&
-        g_bitmapCache.width == width &&
-        g_bitmapCache.height == height &&
         g_bitmapCache.bitmap &&
         g_bitmapCache.memoryDC &&
-        g_bitmapCache.pixels)
+        g_bitmapCache.pixels &&
+        g_bitmapCache.width >= width &&
+        g_bitmapCache.height >= height)
     {
+        g_bitmapCache.renderWidth = width;
+        g_bitmapCache.renderHeight = height;
+
         return S_OK;
     }
 
@@ -729,6 +739,16 @@ HRESULT UpdateBitmapCache(
         return HRESULT_FROM_WIN32(GetLastError());
 
     // --------------------------------------------------------
+    // Allocate bitmap with some extra capacity
+    // --------------------------------------------------------
+
+    constexpr int EXTRA_WIDTH = 64;
+    constexpr int EXTRA_HEIGHT = 32;
+
+    int bitmapWidth = width + EXTRA_WIDTH;
+    int bitmapHeight = height + EXTRA_HEIGHT;
+
+    // --------------------------------------------------------
     // Create DIB section
     // --------------------------------------------------------
 
@@ -738,19 +758,14 @@ HRESULT UpdateBitmapCache(
         sizeof(BITMAPINFOHEADER);
 
     bitmapInfo.bmiHeader.biWidth =
-        width;
+        bitmapWidth;
 
     bitmapInfo.bmiHeader.biHeight =
-        -height;
+        -bitmapHeight;
 
-    bitmapInfo.bmiHeader.biPlanes =
-        1;
-
-    bitmapInfo.bmiHeader.biBitCount =
-        32;
-
-    bitmapInfo.bmiHeader.biCompression =
-        BI_RGB;
+    bitmapInfo.bmiHeader.biPlanes = 1;
+    bitmapInfo.bmiHeader.biBitCount = 32;
+    bitmapInfo.bmiHeader.biCompression = BI_RGB;
 
     g_bitmapCache.bitmap = CreateDIBSection(
         screenDC,
@@ -788,8 +803,11 @@ HRESULT UpdateBitmapCache(
     // Save cache information
     // --------------------------------------------------------
 
-    g_bitmapCache.width = width;
-    g_bitmapCache.height = height;
+    g_bitmapCache.width = bitmapWidth;
+    g_bitmapCache.height = bitmapHeight;
+
+    g_bitmapCache.renderWidth = width;
+    g_bitmapCache.renderHeight = height;
 
     g_bitmapCache.valid = true;
 
@@ -1445,19 +1463,6 @@ void RenderClock()
     // ベースライン位置を固定
     REAL offsetY = margin + g_geometryCache.ascent;
 
-    wchar_t debug[256];
-
-    swprintf_s(
-        debug,
-        L"Time=%s, Top=%.4f, Bottom=%.4f, Height=%.4f, OffsetY=%.4f\n",
-        time.c_str(),
-        bounds.top,
-        bounds.bottom,
-        textHeight,
-        offsetY
-    );
-
-    OutputDebugStringW(debug);
 
     // --------------------------------------------------------
     // Screen DC
