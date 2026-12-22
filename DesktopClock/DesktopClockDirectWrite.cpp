@@ -430,9 +430,9 @@ HRESULT InitializePopupResources(
 
     hr = g_popupCache.renderTarget->CreateSolidColorBrush(
         D2D1::ColorF(
-            0.35f,
-            0.75f,
-            0.96f,
+            0.82f,
+            0.86f,
+            0.92f,
             1.0f),
         g_popupCache.weekdayBrush.GetAddressOf());
 
