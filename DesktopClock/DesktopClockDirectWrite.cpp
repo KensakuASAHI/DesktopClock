@@ -155,20 +155,15 @@ struct GeometryCache
     ComPtr<ID2D1PathGeometry> geometry;
 
     std::wstring text;
-    //std::wstring fontName;
 
     D2D1_RECT_F bounds = {};
 
-    //REAL fontSize = -1.0f;
     REAL strokeWidth = -1.0f;
 
     // フォント基準位置
     REAL ascent = 0.0f;
     REAL descent = 0.0f;
 
-    //int fontWeight = -1;
-
-    //bool italic = false;
     bool valid = false;
 };
 
@@ -205,6 +200,59 @@ struct BitmapCache
 HINSTANCE g_instance = nullptr;
 HWND g_window = nullptr;
 
+// ============================================================
+// Tooltip popup
+// ============================================================
+
+HWND g_hwndPopup = nullptr;
+
+bool g_trackingMouse = false;
+bool g_popupVisible = false;
+
+constexpr UINT POPUP_TIMER_ID = 2;
+constexpr UINT POPUP_TRACK_TIMER_ID = 3;
+
+constexpr int POPUP_WIDTH = 170;
+constexpr int POPUP_HEIGHT = 38;
+
+constexpr REAL POPUP_RADIUS = 8.0f;
+constexpr int POPUP_GAP = 5;
+
+// Popup rendering cache
+struct PopupRenderCache
+{
+    // Direct2D
+    ComPtr<ID2D1DCRenderTarget> renderTarget;
+
+    // Brushes
+    ComPtr<ID2D1SolidColorBrush> backgroundBrush;
+    ComPtr<ID2D1SolidColorBrush> borderBrush;
+    ComPtr<ID2D1SolidColorBrush> dateBrush;
+    ComPtr<ID2D1SolidColorBrush> weekdayBrush;
+
+    // DirectWrite
+    ComPtr<IDWriteTextFormat> dateFormat;
+    ComPtr<IDWriteTextFormat> weekdayFormat;
+
+    // DIB
+    HDC memoryDC = nullptr;
+    HBITMAP bitmap = nullptr;
+    HBITMAP oldBitmap = nullptr;
+    void* pixels = nullptr;
+
+    int width = 0;
+    int height = 0;
+
+    UINT dpi = 96;
+
+    bool valid = false;
+};
+
+PopupRenderCache g_popupCache;
+
+REAL g_clockTextTop = 0.0f;
+REAL g_clockTextBottom = 0.0f;
+
 bool g_autoStart = false;
 
 ComPtr<ID2D1Factory> g_d2dFactory;
@@ -230,6 +278,898 @@ std::wstring g_lastTime;
 // ============================================================
 // Utility
 // ============================================================
+
+// ============================================================
+// Release popup resources
+// ============================================================
+
+void ReleasePopupResources()
+{
+    g_popupCache.valid = false;
+
+    // Direct2D must be released before its DC.
+    g_popupCache.renderTarget.Reset();
+
+    g_popupCache.backgroundBrush.Reset();
+    g_popupCache.borderBrush.Reset();
+    g_popupCache.dateBrush.Reset();
+    g_popupCache.weekdayBrush.Reset();
+
+    g_popupCache.dateFormat.Reset();
+    g_popupCache.weekdayFormat.Reset();
+
+    if (g_popupCache.memoryDC)
+    {
+        if (g_popupCache.oldBitmap)
+        {
+            SelectObject(
+                g_popupCache.memoryDC,
+                g_popupCache.oldBitmap);
+        }
+
+        if (g_popupCache.bitmap)
+        {
+            DeleteObject(g_popupCache.bitmap);
+        }
+
+        DeleteDC(g_popupCache.memoryDC);
+    }
+
+    g_popupCache = PopupRenderCache();
+}
+
+// ============================================================
+// Initialize popup resources
+// ============================================================
+
+HRESULT InitializePopupResources(
+    HDC screenDC,
+    UINT dpi)
+{
+    if (!screenDC)
+        return E_INVALIDARG;
+
+    if (g_popupCache.valid &&
+        g_popupCache.dpi == dpi)
+    {
+        return S_OK;
+    }
+
+    ReleasePopupResources();
+
+    HRESULT hr;
+
+    // --------------------------------------------------------
+    // Memory DC
+    // --------------------------------------------------------
+
+    g_popupCache.memoryDC =
+        CreateCompatibleDC(screenDC);
+
+    if (!g_popupCache.memoryDC)
+        return HRESULT_FROM_WIN32(GetLastError());
+
+    // --------------------------------------------------------
+    // Direct2D render target
+    // --------------------------------------------------------
+
+    D2D1_RENDER_TARGET_PROPERTIES properties =
+        D2D1::RenderTargetProperties();
+
+    properties.pixelFormat.format =
+        DXGI_FORMAT_B8G8R8A8_UNORM;
+
+    properties.pixelFormat.alphaMode =
+        D2D1_ALPHA_MODE_PREMULTIPLIED;
+
+    properties.usage =
+        D2D1_RENDER_TARGET_USAGE_NONE;
+
+    hr = g_d2dFactory->CreateDCRenderTarget(
+        &properties,
+        g_popupCache.renderTarget.GetAddressOf());
+
+    if (FAILED(hr))
+    {
+        ReleasePopupResources();
+        return hr;
+    }
+
+    g_popupCache.renderTarget->SetDpi(
+        (FLOAT)dpi,
+        (FLOAT)dpi);
+
+    // --------------------------------------------------------
+    // Background brush
+    // --------------------------------------------------------
+
+    hr = g_popupCache.renderTarget->CreateSolidColorBrush(
+        D2D1::ColorF(
+            0.10f,
+            0.12f,
+            0.16f,
+            0.94f),
+        g_popupCache.backgroundBrush.GetAddressOf());
+
+    if (FAILED(hr))
+        goto Error;
+
+    // --------------------------------------------------------
+    // Border brush
+    // --------------------------------------------------------
+
+    hr = g_popupCache.renderTarget->CreateSolidColorBrush(
+        D2D1::ColorF(
+            0.45f,
+            0.52f,
+            0.63f,
+            0.75f),
+        g_popupCache.borderBrush.GetAddressOf());
+
+    if (FAILED(hr))
+        goto Error;
+
+    // --------------------------------------------------------
+    // Date brush
+    // --------------------------------------------------------
+
+    hr = g_popupCache.renderTarget->CreateSolidColorBrush(
+        D2D1::ColorF(
+            0.82f,
+            0.86f,
+            0.92f,
+            1.0f),
+        g_popupCache.dateBrush.GetAddressOf());
+
+    if (FAILED(hr))
+        goto Error;
+
+    // --------------------------------------------------------
+    // Weekday brush
+    // --------------------------------------------------------
+
+    hr = g_popupCache.renderTarget->CreateSolidColorBrush(
+        D2D1::ColorF(
+            0.35f,
+            0.75f,
+            0.96f,
+            1.0f),
+        g_popupCache.weekdayBrush.GetAddressOf());
+
+    if (FAILED(hr))
+        goto Error;
+
+    // --------------------------------------------------------
+    // Date format
+    // --------------------------------------------------------
+
+    hr = g_dwriteFactory->CreateTextFormat(
+        L"Segoe UI",
+        nullptr,
+        DWRITE_FONT_WEIGHT_NORMAL,
+        DWRITE_FONT_STYLE_NORMAL,
+        DWRITE_FONT_STRETCH_NORMAL,
+        14.0f,
+        L"ja-JP",
+        g_popupCache.dateFormat.GetAddressOf());
+
+    if (FAILED(hr))
+        goto Error;
+
+    g_popupCache.dateFormat->SetTextAlignment(
+        DWRITE_TEXT_ALIGNMENT_LEADING);
+
+    g_popupCache.dateFormat->SetParagraphAlignment(
+        DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+
+    // --------------------------------------------------------
+    // Weekday format
+    // --------------------------------------------------------
+
+    hr = g_dwriteFactory->CreateTextFormat(
+        L"Segoe UI",
+        nullptr,
+        DWRITE_FONT_WEIGHT_SEMI_BOLD,
+        DWRITE_FONT_STYLE_NORMAL,
+        DWRITE_FONT_STRETCH_NORMAL,
+        14.0f,
+        L"ja-JP",
+        g_popupCache.weekdayFormat.GetAddressOf());
+
+    if (FAILED(hr))
+        goto Error;
+
+    g_popupCache.weekdayFormat->SetTextAlignment(
+        DWRITE_TEXT_ALIGNMENT_TRAILING);
+
+    g_popupCache.weekdayFormat->SetParagraphAlignment(
+        DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+
+    // --------------------------------------------------------
+    // Save
+    // --------------------------------------------------------
+
+    g_popupCache.dpi = dpi;
+    g_popupCache.valid = true;
+
+    return S_OK;
+
+Error:
+
+    ReleasePopupResources();
+
+    return hr;
+}
+
+// ============================================================
+// Update popup bitmap
+// ============================================================
+
+HRESULT UpdatePopupBitmap(
+    int width,
+    int height,
+    HDC screenDC)
+{
+    if (width <= 0 ||
+        height <= 0 ||
+        !screenDC ||
+        !g_popupCache.memoryDC)
+    {
+        return E_INVALIDARG;
+    }
+
+    if (g_popupCache.bitmap &&
+        g_popupCache.width == width &&
+        g_popupCache.height == height)
+    {
+        return S_OK;
+    }
+
+    // --------------------------------------------------------
+    // Release previous bitmap
+    // --------------------------------------------------------
+
+    if (g_popupCache.bitmap)
+    {
+        if (g_popupCache.oldBitmap)
+        {
+            SelectObject(
+                g_popupCache.memoryDC,
+                g_popupCache.oldBitmap);
+
+            g_popupCache.oldBitmap = nullptr;
+        }
+
+        DeleteObject(g_popupCache.bitmap);
+
+        g_popupCache.bitmap = nullptr;
+        g_popupCache.pixels = nullptr;
+    }
+
+    // --------------------------------------------------------
+    // Create DIB
+    // --------------------------------------------------------
+
+    BITMAPINFO bmi = {};
+
+    bmi.bmiHeader.biSize =
+        sizeof(BITMAPINFOHEADER);
+
+    bmi.bmiHeader.biWidth = width;
+    bmi.bmiHeader.biHeight = -height;
+
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+
+    g_popupCache.bitmap = CreateDIBSection(
+        screenDC,
+        &bmi,
+        DIB_RGB_COLORS,
+        &g_popupCache.pixels,
+        nullptr,
+        0);
+
+    if (!g_popupCache.bitmap ||
+        !g_popupCache.pixels)
+    {
+        if (g_popupCache.bitmap)
+            DeleteObject(g_popupCache.bitmap);
+
+        g_popupCache.bitmap = nullptr;
+        g_popupCache.pixels = nullptr;
+
+        return E_FAIL;
+    }
+
+    // --------------------------------------------------------
+    // Select bitmap
+    // --------------------------------------------------------
+
+    HGDIOBJ oldObject = SelectObject(
+        g_popupCache.memoryDC,
+        g_popupCache.bitmap);
+
+    if (!oldObject || oldObject == HGDI_ERROR)
+    {
+        DeleteObject(g_popupCache.bitmap);
+
+        g_popupCache.bitmap = nullptr;
+        g_popupCache.pixels = nullptr;
+
+        return E_FAIL;
+    }
+
+    g_popupCache.oldBitmap =
+        (HBITMAP)oldObject;
+
+    g_popupCache.width = width;
+    g_popupCache.height = height;
+
+    return S_OK;
+}
+
+// ============================================================
+// Update popup position
+// ============================================================
+
+
+void UpdatePopupPosition()
+{
+    if (!g_hwndPopup || !g_window)
+        return;
+
+    if (g_popupCache.width <= 0 ||
+        g_popupCache.height <= 0)
+        return;
+
+    RECT clockRect = {};
+
+    if (!GetWindowRect(g_window, &clockRect))
+        return;
+
+    HMONITOR monitor = MonitorFromWindow(
+        g_window,
+        MONITOR_DEFAULTTONEAREST);
+
+    MONITORINFO mi = {};
+    mi.cbSize = sizeof(mi);
+
+    if (!GetMonitorInfoW(monitor, &mi))
+        return;
+
+    const RECT& work = mi.rcWork;
+
+    const int width = g_popupCache.width;
+    const int height = g_popupCache.height;
+
+    // Horizontal center alignment
+    const int clockCenterX =
+        clockRect.left +
+        (clockRect.right - clockRect.left) / 2;
+
+    int x = clockCenterX - width / 2;
+
+    // ポップアップの位置を時計文字の上下端を基準にする
+    int gap = MulDiv(
+        POPUP_GAP,
+        g_popupCache.dpi,
+        96);
+
+    // 時計文字の下側
+    int textBottom = clockRect.top +
+        MulDiv(
+            (int)std::ceil(g_clockTextBottom),
+            g_popupCache.dpi,
+            96);
+
+    int y = textBottom + gap;
+
+    // 下側に収まらなければ上側へ
+    if (y + height > work.bottom)
+    {
+        int textTop = clockRect.top +
+            MulDiv(
+                (int)std::floor(g_clockTextTop),
+                g_popupCache.dpi,
+                96);
+
+        y = textTop - height - gap;
+    }
+
+    // Display above if insufficient space
+    if (y + height > work.bottom)
+    {
+        y = clockRect.top - height - gap;
+    }
+
+    // Clamp to monitor work area
+    int minX = static_cast<int>(work.left);
+
+    int maxX = std::max(
+        minX,
+        static_cast<int>(work.right) - width);
+
+    int minY = static_cast<int>(work.top);
+
+    int maxY = std::max(
+        minY,
+        static_cast<int>(work.bottom) - height);
+
+    x = std::clamp(x, minX, maxX);
+    y = std::clamp(y, minY, maxY);
+
+    // Skip unnecessary window positioning
+    RECT currentRect = {};
+
+    if (GetWindowRect(g_hwndPopup, &currentRect))
+    {
+        if (currentRect.left == x &&
+            currentRect.top == y &&
+            currentRect.right - currentRect.left == width &&
+            currentRect.bottom - currentRect.top == height)
+        {
+            return;
+        }
+    }
+
+    SetWindowPos(
+        g_hwndPopup,
+        HWND_TOPMOST,
+        x,
+        y,
+        width,
+        height,
+        SWP_NOACTIVATE |
+        SWP_NOREDRAW);
+}
+
+
+// ============================================================
+// Render popup
+// ============================================================
+
+
+HRESULT RenderPopup()
+{
+    if (!g_hwndPopup ||
+        !g_d2dFactory ||
+        !g_dwriteFactory)
+    {
+        return E_FAIL;
+    }
+
+    // --------------------------------------------------------
+    // Initialize local variables
+    // --------------------------------------------------------
+
+    HRESULT hr = S_OK;
+
+    HDC screenDC = nullptr;
+
+    UINT dpi = 96;
+
+    int width = 0;
+    int height = 0;
+
+    RECT rc = {};
+    RECT popupRect = {};
+
+    SYSTEMTIME st = {};
+
+    const wchar_t* weekdays[] =
+    {
+        L"日曜日",
+        L"月曜日",
+        L"火曜日",
+        L"水曜日",
+        L"木曜日",
+        L"金曜日",
+        L"土曜日"
+    };
+
+    wchar_t dateBuffer[64] = {};
+    
+    D2D1_ROUNDED_RECT roundedRect = {};
+
+    ID2D1DCRenderTarget* target = nullptr;
+
+    POINT destination = {};
+    POINT source = {};
+
+    SIZE size = {};
+
+    BLENDFUNCTION blend = {};
+
+    // --------------------------------------------------------
+    // Get DPI
+    // --------------------------------------------------------
+
+    dpi = GetDpiForWindow(g_window);
+
+    if (dpi == 0)
+        dpi = 96;
+
+    // --------------------------------------------------------
+    // Screen DC
+    // --------------------------------------------------------
+
+    screenDC = GetDC(nullptr);
+
+    if (!screenDC)
+        return HRESULT_FROM_WIN32(GetLastError());
+
+    // --------------------------------------------------------
+    // Initialize resources
+    // --------------------------------------------------------
+
+    hr = InitializePopupResources(
+        screenDC,
+        dpi);
+
+    if (FAILED(hr))
+        goto Cleanup;
+
+    // --------------------------------------------------------
+    // Calculate bitmap size
+    // --------------------------------------------------------
+
+    width = MulDiv(
+        POPUP_WIDTH,
+        dpi,
+        96);
+
+    height = MulDiv(
+        POPUP_HEIGHT,
+        dpi,
+        96);
+
+    // --------------------------------------------------------
+    // Update bitmap
+    // --------------------------------------------------------
+
+    hr = UpdatePopupBitmap(
+        width,
+        height,
+        screenDC);
+
+    if (FAILED(hr))
+        goto Cleanup;
+
+    // --------------------------------------------------------
+    // Bind Direct2D target
+    // --------------------------------------------------------
+
+    rc = {
+        0,
+        0,
+        width,
+        height
+    };
+
+    hr = g_popupCache.renderTarget->BindDC(
+        g_popupCache.memoryDC,
+        &rc);
+
+    if (FAILED(hr))
+        goto Cleanup;
+
+    g_popupCache.renderTarget->SetDpi(
+        (FLOAT)dpi,
+        (FLOAT)dpi);
+
+    // --------------------------------------------------------
+    // Current date and time
+    // --------------------------------------------------------
+
+    GetLocalTime(&st);
+
+    swprintf_s(
+        dateBuffer,
+        L"%04d年%02d月%02d日",
+        st.wYear,
+        st.wMonth,
+        st.wDay);
+
+    // --------------------------------------------------------
+    // Begin drawing
+    // --------------------------------------------------------
+
+    target = g_popupCache.renderTarget.Get();
+
+    target->BeginDraw();
+
+    target->SetAntialiasMode(
+        D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+
+    target->SetTextAntialiasMode(
+        D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+
+    // Transparent background
+    target->Clear(
+        D2D1::ColorF(0, 0, 0, 0));
+
+    // --------------------------------------------------------
+    // Background
+    // --------------------------------------------------------
+
+    roundedRect =
+        D2D1::RoundedRect(
+            D2D1::RectF(
+                0.5f,
+                0.5f,
+                (REAL)POPUP_WIDTH - 0.5f,
+                (REAL)POPUP_HEIGHT - 0.5f),
+            POPUP_RADIUS,
+            POPUP_RADIUS);
+
+    target->FillRoundedRectangle(
+        roundedRect,
+        g_popupCache.backgroundBrush.Get());
+
+    // --------------------------------------------------------
+    // Border
+    // --------------------------------------------------------
+
+    target->DrawRoundedRectangle(
+        roundedRect,
+        g_popupCache.borderBrush.Get(),
+        1.0f);
+
+    // --------------------------------------------------------
+    // Date
+    // --------------------------------------------------------
+
+    target->DrawText(
+        dateBuffer,
+        (UINT32)wcslen(dateBuffer),
+        g_popupCache.dateFormat.Get(),
+        D2D1::RectF(
+            8.0f,
+            4.0f,
+            116.0f,
+            34.0f),
+        g_popupCache.dateBrush.Get());
+
+    // --------------------------------------------------------
+    // Weekday
+    // --------------------------------------------------------
+
+    target->DrawText(
+        weekdays[st.wDayOfWeek],
+        (UINT32)wcslen(weekdays[st.wDayOfWeek]),
+        g_popupCache.weekdayFormat.Get(),
+        D2D1::RectF(
+            110.0f,
+            4.0f,
+            162.0f,
+            34.0f),
+        g_popupCache.weekdayBrush.Get());
+
+    // --------------------------------------------------------
+    // End drawing
+    // --------------------------------------------------------
+
+    hr = target->EndDraw();
+
+    if (hr == D2DERR_RECREATE_TARGET)
+    {
+        ReleasePopupResources();
+        goto Cleanup;
+    }
+
+    if (FAILED(hr))
+        goto Cleanup;
+
+    // --------------------------------------------------------
+    // Position
+    // --------------------------------------------------------
+
+    UpdatePopupPosition();
+
+    // --------------------------------------------------------
+    // Update layered window
+    // --------------------------------------------------------
+
+    GetWindowRect(
+        g_hwndPopup,
+        &popupRect);
+
+    destination = {
+        popupRect.left,
+        popupRect.top
+    };
+
+    source = {
+        0,
+        0
+    };
+
+    size = {
+        width,
+        height
+    };
+
+    blend.BlendOp = AC_SRC_OVER;
+    blend.BlendFlags = 0;
+    blend.SourceConstantAlpha = 255;
+    blend.AlphaFormat = AC_SRC_ALPHA;
+
+    if (!UpdateLayeredWindow(
+        g_hwndPopup,
+        screenDC,
+        &destination,
+        &size,
+        g_popupCache.memoryDC,
+        &source,
+        0,
+        &blend,
+        ULW_ALPHA))
+    {
+        hr = HRESULT_FROM_WIN32(GetLastError());
+    }
+
+Cleanup:
+
+    ReleaseDC(nullptr, screenDC);
+
+    return hr;
+}
+
+
+// ============================================================
+// Create popup window
+// ============================================================
+
+void CreatePopupWindow()
+{
+    WNDCLASSEXW wc = {};
+
+    wc.cbSize = sizeof(wc);
+
+    wc.lpfnWndProc = DefWindowProcW;
+
+    wc.hInstance = g_instance;
+
+    wc.lpszClassName =
+        L"DesktopClockPopup";
+
+    if (!RegisterClassExW(&wc) &&
+        GetLastError() != ERROR_CLASS_ALREADY_EXISTS)
+    {
+        return;
+    }
+
+    g_hwndPopup = CreateWindowExW(
+        WS_EX_TOPMOST |
+        WS_EX_TOOLWINDOW |
+        WS_EX_NOACTIVATE |
+        WS_EX_LAYERED |
+        WS_EX_TRANSPARENT,
+
+        L"DesktopClockPopup",
+
+        L"",
+
+        WS_POPUP,
+
+        0,
+        0,
+        POPUP_WIDTH,
+        POPUP_HEIGHT,
+
+        nullptr,
+        nullptr,
+        g_instance,
+        nullptr);
+}
+
+// ============================================================
+// Show popup
+// ============================================================
+
+void ShowPopup()
+{
+    if (!g_hwndPopup || g_dragging)
+        return;
+
+    // Already visible
+    if (g_popupVisible)
+        return;
+
+    // Render before showing
+    if (FAILED(RenderPopup()))
+        return;
+
+    ShowWindow(
+        g_hwndPopup,
+        SW_SHOWNOACTIVATE);
+
+    g_popupVisible = true;
+
+    // Update date/time every second
+    SetTimer(
+        g_window,
+        POPUP_TIMER_ID,
+        1000,
+        nullptr);
+
+    // Monitor cursor position
+    SetTimer(
+        g_window,
+        POPUP_TRACK_TIMER_ID,
+        100,
+        nullptr);
+}
+
+// ============================================================
+// Hide popup
+// ============================================================
+
+void HidePopup()
+{
+    if (g_hwndPopup)
+    {
+        ShowWindow(
+            g_hwndPopup,
+            SW_HIDE);
+    }
+
+    KillTimer(
+        g_window,
+        POPUP_TIMER_ID);
+
+    KillTimer(
+        g_window,
+        POPUP_TRACK_TIMER_ID);
+
+    g_popupVisible = false;
+}
+
+// ============================================================
+// Check mouse position
+// ============================================================
+
+bool IsCursorWithinPopupArea()
+{
+    POINT point = {};
+
+    if (!GetCursorPos(&point))
+        return false;
+
+    // --------------------------------------------------------
+    // Clock window
+    // --------------------------------------------------------
+
+    RECT clockRect = {};
+
+    if (GetWindowRect(
+        g_window,
+        &clockRect))
+    {
+        if (PtInRect(&clockRect, point))
+            return true;
+    }
+
+    // --------------------------------------------------------
+    // Popup window
+    // --------------------------------------------------------
+
+    if (g_popupVisible && g_hwndPopup)
+    {
+        RECT popupRect = {};
+
+        if (GetWindowRect(
+            g_hwndPopup,
+            &popupRect))
+        {
+            if (PtInRect(&popupRect, point))
+                return true;
+        }
+    }
+
+    return false;
+}
 
 D2D1_COLOR_F ToD2DColor(const Color& color)
 {
@@ -564,6 +1504,102 @@ HRESULT UpdateGeometryCache(
     g_geometryCache.valid = true;
 
     return S_OK;
+}
+
+REAL GetMaximumClockTextWidth()
+{
+    if (!g_fontCache.valid)
+        return 0.0f;
+
+    DWRITE_FONT_METRICS fontMetrics = {};
+
+    g_fontCache.fontFace->GetMetrics(&fontMetrics);
+
+    if (fontMetrics.designUnitsPerEm == 0)
+        return 0.0f;
+
+    // --------------------------------------------------------
+    // Get glyph indices
+    // --------------------------------------------------------
+
+    UINT32 digits[10] =
+    {
+        L'0', L'1', L'2', L'3', L'4',
+        L'5', L'6', L'7', L'8', L'9'
+    };
+
+    UINT16 digitGlyphs[10] = {};
+
+    HRESULT hr = g_fontCache.fontFace->GetGlyphIndices(
+        digits,
+        10,
+        digitGlyphs);
+
+    if (FAILED(hr))
+        return 0.0f;
+
+    DWRITE_GLYPH_METRICS digitMetrics[10] = {};
+
+    hr = g_fontCache.fontFace->GetDesignGlyphMetrics(
+        digitGlyphs,
+        10,
+        digitMetrics,
+        FALSE);
+
+    if (FAILED(hr))
+        return 0.0f;
+
+    // --------------------------------------------------------
+    // Maximum digit advance
+    // --------------------------------------------------------
+
+    FLOAT maxDigitWidth = 0.0f;
+
+    for (int i = 0; i < 10; ++i)
+    {
+        maxDigitWidth = std::max(
+            maxDigitWidth,
+            (FLOAT)digitMetrics[i].advanceWidth);
+    }
+
+    // --------------------------------------------------------
+    // Colon advance
+    // --------------------------------------------------------
+
+    UINT32 colon = L':';
+    UINT16 colonGlyph = 0;
+
+    hr = g_fontCache.fontFace->GetGlyphIndices(
+        &colon,
+        1,
+        &colonGlyph);
+
+    if (FAILED(hr))
+        return 0.0f;
+
+    DWRITE_GLYPH_METRICS colonMetrics = {};
+
+    hr = g_fontCache.fontFace->GetDesignGlyphMetrics(
+        &colonGlyph,
+        1,
+        &colonMetrics,
+        FALSE);
+
+    if (FAILED(hr))
+        return 0.0f;
+
+    // --------------------------------------------------------
+    // HH:MM:SS
+    // 6 digits + 2 colons
+    // --------------------------------------------------------
+
+    FLOAT maxWidth =
+        maxDigitWidth * 6.0f +
+        colonMetrics.advanceWidth * 2.0f;
+
+    return maxWidth *
+        g_settings.fontSize /
+        fontMetrics.designUnitsPerEm;
 }
 
 HRESULT UpdateBrushCache()
@@ -1421,27 +2457,46 @@ void RenderClock()
     REAL textWidth =
         bounds.right - bounds.left;
 
-    // 高さはフォントメトリクスを基準に固定
+    // --------------------------------------------------------
+    // Fixed clock width
+    // --------------------------------------------------------
+
+    REAL maxTextWidth =
+        GetMaximumClockTextWidth();
+
+    int width = (int)ceil(
+        maxTextWidth + margin * 2.0f + 8.0f);
+
+    width = std::max(width, 100);
+
+    // --------------------------------------------------------
+    // Fixed clock height
+    // --------------------------------------------------------
+
     REAL textHeight =
         g_geometryCache.ascent +
         g_geometryCache.descent;
 
-    int width = (int)ceil(
-        textWidth + margin * 2.0f + 8.0f);
-
     int height = (int)ceil(
         textHeight + margin * 2.0f + 8.0f);
 
-    width = std::max(width, 100);
-
     height = std::max(height, 50);
 
-    // 描画位置
-    REAL offsetX = margin - bounds.left;
+    // --------------------------------------------------------
+    // Fixed text position
+    // --------------------------------------------------------
 
-    // ベースライン位置を固定
-    REAL offsetY = margin + g_geometryCache.ascent;
+    REAL offsetX =
+        margin - bounds.left;
 
+    REAL offsetY =
+        margin + g_geometryCache.ascent;
+
+    // 実際の時計文字の下端と上端
+    g_clockTextBottom =
+        offsetY + bounds.bottom + g_settings.strokeWidth / 2.0f;
+    g_clockTextTop =
+        offsetY + bounds.top - g_settings.strokeWidth / 2.0f;
 
     // --------------------------------------------------------
     // Screen DC
@@ -2445,8 +3500,49 @@ LRESULT CALLBACK WindowProc(
         return HTCLIENT;
     }
 
+    case WM_CREATE:
+    {
+        CreatePopupWindow();
+        return 0;
+    }
+
+    case WM_NOTIFY:
+    {
+        LPNMHDR hdr = reinterpret_cast<LPNMHDR>(lParam);
+
+        if (hdr->code == TTN_GETDISPINFOW)
+        {
+            NMTTDISPINFOW* info =
+                reinterpret_cast<NMTTDISPINFOW*>(lParam);
+
+            static WCHAR buffer[128];
+
+            SYSTEMTIME st;
+            GetLocalTime(&st);
+
+            swprintf_s(
+                buffer,
+                L"表示日時: %04d/%02d/%02d %02d:%02d:%02d",
+                st.wYear,
+                st.wMonth,
+                st.wDay,
+                st.wHour,
+                st.wMinute,
+                st.wSecond
+            );
+
+            info->lpszText = buffer;
+
+            return 0;
+        }
+
+        break;
+    }
+
     case WM_LBUTTONDOWN:
     {
+        HidePopup();
+
         POINT point;
         GetCursorPos(&point);
         RECT rect;
@@ -2477,16 +3573,45 @@ LRESULT CALLBACK WindowProc(
 
     case WM_MOUSEMOVE:
     {
+        if (!g_trackingMouse)
+        {
+            TRACKMOUSEEVENT tme = {};
+
+            tme.cbSize = sizeof(tme);
+            tme.dwFlags = TME_LEAVE;
+            tme.hwndTrack = hwnd;
+
+            if (TrackMouseEvent(&tme))
+            {
+                g_trackingMouse = true;
+            }
+        }
+
         if (g_dragging)
         {
+            HidePopup();
+
             POINT point;
             GetCursorPos(&point);
+
             int newX = point.x - g_dragOffset.x;
             int newY = point.y - g_dragOffset.y;
+
             SetWindowPos(hwnd, HWND_TOPMOST, newX, newY, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+            
             g_settings.x = newX;
             g_settings.y = newY;
         }
+        else {
+            ShowPopup();
+        }
+
+        return 0;
+    }
+
+    case WM_MOUSELEAVE:
+    {
+        g_trackingMouse = false;
         return 0;
     }
 
@@ -2509,6 +3634,11 @@ LRESULT CALLBACK WindowProc(
         g_settings.x = rect.left;
         g_settings.y = rect.top;
 
+        if (g_popupVisible)
+        {
+            UpdatePopupPosition();
+        }
+
         return 0;
     }
 
@@ -2517,11 +3647,51 @@ LRESULT CALLBACK WindowProc(
     // --------------------------------------------------------
 
     case WM_TIMER:
+    {
+        // --------------------------------------------------------
+        // Clock timer
+        // --------------------------------------------------------
 
         if (wParam == CLOCK_TIMER_ID)
+        {
             UpdateClock();
 
+            return 0;
+        }
+
+        // --------------------------------------------------------
+        // Popup refresh timer
+        // --------------------------------------------------------
+
+        if (wParam == POPUP_TIMER_ID)
+        {
+            if (g_popupVisible)
+            {
+                RenderPopup();
+            }
+
+            return 0;
+        }
+
+        // --------------------------------------------------------
+        // Popup mouse tracking timer
+        // --------------------------------------------------------
+
+        if (wParam == POPUP_TRACK_TIMER_ID)
+        {
+            if (g_popupVisible)
+            {
+                if (!IsCursorWithinPopupArea())
+                {
+                    HidePopup();
+                }
+            }
+
+            return 0;
+        }
+
         return 0;
+    }
 
     // --------------------------------------------------------
     // System time changed
@@ -2565,14 +3735,22 @@ LRESULT CALLBACK WindowProc(
             suggestedRect->bottom - suggestedRect->top,
             SWP_NOACTIVATE);
 
-        // Rebuild rendering resources
+        // Clock rendering resources
         InvalidateFontCache();
         InvalidateGeometryCache();
         InvalidateBrushCache();
 
+        // Popup rendering resources
+        ReleasePopupResources();
+
         g_lastTime.clear();
 
         RenderClock();
+
+        if (g_popupVisible)
+        {
+            RenderPopup();
+        }
 
         return 0;
     }
@@ -2639,9 +3817,20 @@ LRESULT CALLBACK WindowProc(
             hwnd,
             CLOCK_TIMER_ID);
 
+        HidePopup();
+
         RemoveTrayIcon();
 
+        ReleasePopupResources();
+
         ReleaseRendering();
+
+        if (g_hwndPopup)
+        {
+            DestroyWindow(g_hwndPopup);
+
+            g_hwndPopup = nullptr;
+        }
 
         PostQuitMessage(0);
 
@@ -2745,7 +3934,7 @@ int WINAPI wWinMain(
     // --------------------------------------------------------
     // Create transparent clock window
     // --------------------------------------------------------
-
+    
     g_window = CreateWindowExW(
         WS_EX_LAYERED |
         WS_EX_TOPMOST |
