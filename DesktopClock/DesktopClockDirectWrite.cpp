@@ -3506,39 +3506,7 @@ LRESULT CALLBACK WindowProc(
         return 0;
     }
 
-    case WM_NOTIFY:
-    {
-        LPNMHDR hdr = reinterpret_cast<LPNMHDR>(lParam);
-
-        if (hdr->code == TTN_GETDISPINFOW)
-        {
-            NMTTDISPINFOW* info =
-                reinterpret_cast<NMTTDISPINFOW*>(lParam);
-
-            static WCHAR buffer[128];
-
-            SYSTEMTIME st;
-            GetLocalTime(&st);
-
-            swprintf_s(
-                buffer,
-                L"表示日時: %04d/%02d/%02d %02d:%02d:%02d",
-                st.wYear,
-                st.wMonth,
-                st.wDay,
-                st.wHour,
-                st.wMinute,
-                st.wSecond
-            );
-
-            info->lpszText = buffer;
-
-            return 0;
-        }
-
-        break;
-    }
-
+    
     case WM_LBUTTONDOWN:
     {
         HidePopup();
