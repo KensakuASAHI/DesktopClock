@@ -724,6 +724,25 @@ void UpdatePopupPosition()
         SWP_NOREDRAW);
 }
 
+void DrawWindowRect()
+{
+    HDC hDC = nullptr;
+    RECT clockRect = {};
+
+    if (GetWindowRect(
+        g_window,
+        &clockRect))
+    {
+        hDC = GetDC(NULL);
+        HBRUSH hOldBrush = (HBRUSH)SelectObject(hDC, GetStockObject(NULL_BRUSH));
+        HPEN hPen = CreatePen(PS_SOLID, 1, RGB(255, 0, 0));
+        HPEN hOldPen = (HPEN)SelectObject(hDC, hPen);
+        Rectangle(hDC, clockRect.right, clockRect.top, clockRect.left, clockRect.bottom);
+        SelectObject(hDC, hOldPen);
+        SelectObject(hDC, hOldBrush);
+        ReleaseDC(NULL, hDC);
+    }
+}
 
 // ============================================================
 // Render popup
@@ -738,6 +757,8 @@ HRESULT RenderPopup()
     {
         return E_FAIL;
     }
+
+    DrawWindowRect();
 
     // --------------------------------------------------------
     // Initialize local variables
