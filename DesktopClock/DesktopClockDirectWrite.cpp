@@ -216,7 +216,7 @@ constexpr int POPUP_WIDTH = 170;
 constexpr int POPUP_HEIGHT = 38;
 
 constexpr REAL POPUP_RADIUS = 8.0f;
-constexpr int POPUP_GAP = 5;
+constexpr int POPUP_GAP = 8;
 
 // Popup rendering cache
 struct PopupRenderCache
@@ -278,6 +278,36 @@ std::wstring g_lastTime;
 // ============================================================
 // Utility
 // ============================================================
+
+// pt → DIP
+REAL PtToDIP(REAL pt)
+{
+    return pt * (96.0f / 72.0f);
+}
+
+// DIP → pixel
+REAL DIPToPixel(REAL dip, UINT dpi)
+{
+    return dip * ((REAL)dpi / 96.0f);
+}
+
+// pixel → DIP
+REAL PixelToDIP(REAL pixel, UINT dpi)
+{
+    return pixel * (96.0f / (REAL)dpi);
+}
+
+// DIP → pixel (integer)
+int DIPToPixelInt(REAL dip, UINT dpi)
+{
+    return (int)std::ceil(DIPToPixel(dip, dpi));
+}
+
+// DIP → pt
+REAL DIPToPt(REAL dip)
+{
+    return dip * (72.0f / 96.0f);
+}
 
 // ============================================================
 // Release popup resources
@@ -846,6 +876,7 @@ HRESULT RenderPopup()
         width,
         height
     };
+
 
     hr = g_popupCache.renderTarget->BindDC(
         g_popupCache.memoryDC,
@@ -1417,8 +1448,11 @@ HRESULT UpdateGeometryCache(
     if (fontMetrics.designUnitsPerEm == 0)
         return E_FAIL;
 
+    // pt → DIP
+    REAL fontSizeDIP = PtToDIP(g_settings.fontSize);
+
     FLOAT scale =
-        g_settings.fontSize /
+        fontSizeDIP /
         fontMetrics.designUnitsPerEm;
 
     // フォントの垂直メトリクス
@@ -1464,7 +1498,7 @@ HRESULT UpdateGeometryCache(
     // --------------------------------------------------------
 
     hr = g_fontCache.fontFace->GetGlyphRunOutline(
-        g_settings.fontSize,
+        fontSizeDIP,
         glyphIndices.data(),
         advances.data(),
         offsets.data(),
@@ -1597,8 +1631,11 @@ REAL GetMaximumClockTextWidth()
         maxDigitWidth * 6.0f +
         colonMetrics.advanceWidth * 2.0f;
 
+    // pt → DIP
+    REAL fontSizeDIP = PtToDIP(g_settings.fontSize);
+
     return maxWidth *
-        g_settings.fontSize /
+        fontSizeDIP /
         fontMetrics.designUnitsPerEm;
 }
 
@@ -2430,6 +2467,12 @@ void RenderClock()
 
     std::wstring time = GetCurrentTimeString();
 
+    // 現在のウィンドウのDPIを取得
+    UINT dpi = GetDpiForWindow(g_window);
+
+    if (dpi == 0)
+        dpi = 96;
+
     // --------------------------------------------------------
     // Update FontCache
     // --------------------------------------------------------
@@ -2451,35 +2494,48 @@ void RenderClock()
     D2D1_RECT_F bounds =
         g_geometryCache.bounds;
 
+    // 輪郭線の太さ：pt → DIP
+    REAL strokeWidthDIP =
+        PtToDIP(g_settings.strokeWidth);
+
+    // 余白：DIP
     REAL margin =
-        g_settings.strokeWidth * 2.0f + 12.0f;
+        strokeWidthDIP * 2.0f + 12.0f;
 
     REAL textWidth =
         bounds.right - bounds.left;
 
     // --------------------------------------------------------
-    // Fixed clock width
+    // Fixed clock width and height
     // --------------------------------------------------------
 
     REAL maxTextWidth =
         GetMaximumClockTextWidth();
 
-    int width = (int)ceil(
-        maxTextWidth + margin * 2.0f + 8.0f);
-
-    width = std::max(width, 100);
-
-    // --------------------------------------------------------
-    // Fixed clock height
-    // --------------------------------------------------------
-
     REAL textHeight =
         g_geometryCache.ascent +
         g_geometryCache.descent;
 
-    int height = (int)ceil(
-        textHeight + margin * 2.0f + 8.0f);
+    // 時計の幅：DIP
+    REAL widthDIP =
+        maxTextWidth + margin * 2.0f + 8.0f;
 
+    // 時計の高さ：DIP
+    REAL heightDIP =
+        textHeight + margin * 2.0f + 8.0f;
+
+    // 最小サイズ：DIP
+    widthDIP = std::max(widthDIP, 100.0f);
+    heightDIP = std::max(heightDIP, 50.0f);
+
+    // DIP → pixel
+    int width =
+        DIPToPixelInt(widthDIP, dpi);
+
+    int height =
+        DIPToPixelInt(heightDIP, dpi);
+
+    width = std::max(width, 100);
     height = std::max(height, 50);
 
     // --------------------------------------------------------
@@ -2494,9 +2550,9 @@ void RenderClock()
 
     // 実際の時計文字の下端と上端
     g_clockTextBottom =
-        offsetY + bounds.bottom + g_settings.strokeWidth / 2.0f;
+        offsetY + bounds.bottom + strokeWidthDIP / 2.0f;
     g_clockTextTop =
-        offsetY + bounds.top - g_settings.strokeWidth / 2.0f;
+        offsetY + bounds.top - strokeWidthDIP / 2.0f;
 
     // --------------------------------------------------------
     // Screen DC
@@ -2534,6 +2590,11 @@ void RenderClock()
         height
     };
 
+    // Direct2DのDPI設定
+    g_d2dRenderTarget->SetDpi(
+        (FLOAT)dpi,
+        (FLOAT)dpi);
+
     hr = g_d2dRenderTarget->BindDC(
         g_bitmapCache.memoryDC,
         &renderRect);
@@ -2543,6 +2604,11 @@ void RenderClock()
         ReleaseDC(nullptr, screenDC);
         return;
     }
+
+    // Direct2DにDPIを設定
+    g_d2dRenderTarget->SetDpi(
+        (FLOAT)dpi,
+        (FLOAT)dpi);
 
     // --------------------------------------------------------
     // Update BrushCache
@@ -2590,7 +2656,7 @@ void RenderClock()
         g_d2dRenderTarget->DrawGeometry(
             g_geometryCache.geometry.Get(),
             g_brushCache.shadowBrush.Get(),
-            g_settings.strokeWidth + 2.0f,
+            strokeWidthDIP + 2.0f,
             g_strokeStyle.Get());
     }
 
@@ -2615,7 +2681,7 @@ void RenderClock()
         g_d2dRenderTarget->DrawGeometry(
             g_geometryCache.geometry.Get(),
             g_brushCache.strokeBrush.Get(),
-            g_settings.strokeWidth,
+            strokeWidthDIP,
             g_strokeStyle.Get());
     }
 
@@ -2867,8 +2933,7 @@ void ChooseFontDialog()
 
     dialog.Flags =
         CF_SCREENFONTS |
-        CF_INITTOLOGFONTSTRUCT |
-        CF_EFFECTS;
+        CF_INITTOLOGFONTSTRUCT;
 
     // --------------------------------------------------------
     // Execute dialog
