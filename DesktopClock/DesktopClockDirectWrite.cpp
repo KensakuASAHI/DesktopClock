@@ -109,6 +109,8 @@ constexpr int CMD_AUTOSTART = 2305;
 constexpr int CMD_FONT_BOLD = 2310;
 constexpr int CMD_FONT_ITALIC = 2311;
 
+constexpr int CMD_SHOW_SECONDS = 2320;
+
 // ============================================================
 // Settings
 // ============================================================
@@ -136,6 +138,10 @@ struct Settings
     REAL shadowOffsetX = 0.0f;
     REAL shadowOffsetY = 2.0f;
     BYTE shadowAlpha = 110;
+
+    // Seconds display
+    bool showSeconds = true;
+
 };
 
 struct FontCache
@@ -1623,13 +1629,29 @@ REAL GetMaximumClockTextWidth()
         return 0.0f;
 
     // --------------------------------------------------------
-    // HH:MM:SS
-    // 6 digits + 2 colons
+    // Clock width
     // --------------------------------------------------------
 
-    FLOAT maxWidth =
-        maxDigitWidth * 6.0f +
-        colonMetrics.advanceWidth * 2.0f;
+    FLOAT maxWidth;
+
+    if (g_settings.showSeconds)
+    {
+        // HH:MM:SS
+        // 6 digits + 2 colons
+
+        maxWidth =
+            maxDigitWidth * 6.0f +
+            colonMetrics.advanceWidth * 2.0f;
+    }
+    else
+    {
+        // HH:MM
+        // 4 digits + 1 colon
+
+        maxWidth =
+            maxDigitWidth * 4.0f +
+            colonMetrics.advanceWidth;
+    }
 
     // pt → DIP
     REAL fontSizeDIP = PtToDIP(g_settings.fontSize);
@@ -2131,6 +2153,12 @@ void SaveSettings()
         L"AutoStart",
         g_autoStart ? L"1" : L"0",
         g_iniPath.c_str());
+
+    WritePrivateProfileStringW(
+        L"General",
+        L"ShowSeconds",
+        g_settings.showSeconds ? L"1" : L"0",
+        g_iniPath.c_str());
 }
 
 // ============================================================
@@ -2277,6 +2305,13 @@ void LoadSettings()
         static_cast<BYTE>(
             std::clamp(shadowAlpha, 0, 255));
 
+    g_settings.showSeconds =
+        GetPrivateProfileIntW(
+            L"General",
+            L"ShowSeconds",
+            1,
+            g_iniPath.c_str()) != 0;
+
     g_autoStart =
         GetPrivateProfileIntW(
             L"General",
@@ -2390,17 +2425,27 @@ void ValidateWindowPosition()
 std::wstring GetCurrentTimeString()
 {
     SYSTEMTIME time;
-
     GetLocalTime(&time);
 
-    wchar_t buffer[32];
+    wchar_t buffer[32] = {};
 
-    swprintf_s(
-        buffer,
-        L"%02d:%02d:%02d",
-        time.wHour,
-        time.wMinute,
-        time.wSecond);
+    if (g_settings.showSeconds)
+    {
+        swprintf_s(
+            buffer,
+            L"%02d:%02d:%02d",
+            time.wHour,
+            time.wMinute,
+            time.wSecond);
+    }
+    else
+    {
+        swprintf_s(
+            buffer,
+            L"%02d:%02d",
+            time.wHour,
+            time.wMinute);
+    }
 
     return buffer;
 }
@@ -3077,8 +3122,7 @@ HMENU CreateContextMenu()
     AddItem(
         strokeMenu,
         CMD_STROKE_NONE,
-        g_settings.strokeWidth == 0.0 ? 
-        L"✓ 太さ: なし" : L"太さ: なし");
+        L"太さ: なし");
 
     AddItem(
         strokeMenu,
@@ -3095,6 +3139,7 @@ HMENU CreateContextMenu()
         CMD_STROKE_THICK,
         L"太さ: 太い (5.0pt)");
 
+    if (g_settings.strokeWidth == 0.0) CheckMenuItem(strokeMenu, CMD_STROKE_NONE, MF_BYCOMMAND | MF_CHECKED);
     if (g_settings.strokeWidth == 1.5) CheckMenuItem(strokeMenu, CMD_STROKE_THIN, MF_BYCOMMAND | MF_CHECKED);
     if (g_settings.strokeWidth == 3.0) CheckMenuItem(strokeMenu, CMD_STROKE_NORMAL, MF_BYCOMMAND | MF_CHECKED);
     if (g_settings.strokeWidth == 5.0) CheckMenuItem(strokeMenu, CMD_STROKE_THICK, MF_BYCOMMAND | MF_CHECKED);
@@ -3183,6 +3228,23 @@ HMENU CreateContextMenu()
         L"Windows起動時に実行");
 
     if (g_autoStart) CheckMenuItem(menu, CMD_AUTOSTART, MF_BYCOMMAND | MF_CHECKED);
+
+    // --------------------------------------------------------
+    // Seconds display
+    // --------------------------------------------------------
+
+    AddItem(
+        menu,
+        CMD_SHOW_SECONDS,
+        L"秒を表示");
+
+    if (g_settings.showSeconds)
+    {
+        CheckMenuItem(
+            menu,
+            CMD_SHOW_SECONDS,
+            MF_BYCOMMAND | MF_CHECKED);
+    }
 
     // --------------------------------------------------------
     // Reset settings
@@ -3415,6 +3477,19 @@ void HandleCommand(UINT command)
                 APP_NAME,
                 MB_OK | MB_ICONWARNING);
         }
+
+        return;
+    }
+
+    case CMD_SHOW_SECONDS:
+    {
+        g_settings.showSeconds =
+            !g_settings.showSeconds;
+
+        InvalidateGeometryCache();
+
+        RenderClock();
+        SaveSettings();
 
         return;
     }
