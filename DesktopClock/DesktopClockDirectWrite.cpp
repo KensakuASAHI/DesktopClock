@@ -130,6 +130,7 @@ struct Settings
 
     // Colors
     Color textColor = Color(255, 255, 255, 255);
+    Color textColor2 = Color(255, 0, 180, 255);
     Color strokeColor = Color(255, 0, 0, 0);
 
     REAL strokeWidth = 3.0f;
@@ -176,9 +177,11 @@ struct GeometryCache
 struct BrushCache
 {
     ComPtr<ID2D1SolidColorBrush> textBrush;
+    ComPtr<ID2D1LinearGradientBrush> gradientBrush;
     ComPtr<ID2D1SolidColorBrush> strokeBrush;
     ComPtr<ID2D1SolidColorBrush> shadowBrush;
     ARGB textColor = 0;
+    ARGB textColor2 = 0;
     ARGB strokeColor = 0;
     bool valid = false;
     BYTE shadowAlpha = 0;
@@ -1669,6 +1672,9 @@ HRESULT UpdateBrushCache()
     ARGB textColor =
         g_settings.textColor.GetValue();
 
+    ARGB textColor2 =
+        g_settings.textColor2.GetValue();
+
     ARGB strokeColor =
         g_settings.strokeColor.GetValue();
 
@@ -1678,18 +1684,16 @@ HRESULT UpdateBrushCache()
 
     if (g_brushCache.valid &&
         g_brushCache.textColor == textColor &&
+        g_brushCache.textColor2 == textColor2 &&
         g_brushCache.strokeColor == strokeColor &&
         g_brushCache.textBrush &&
         g_brushCache.strokeBrush &&
         g_brushCache.shadowBrush &&
+        g_brushCache.gradientBrush &&
         g_brushCache.shadowAlpha == g_settings.shadowAlpha)
     {
         return S_OK;
     }
-
-    // --------------------------------------------------------
-    // Release old brushes
-    // --------------------------------------------------------
 
     g_brushCache = BrushCache();
 
@@ -1706,6 +1710,50 @@ HRESULT UpdateBrushCache()
     if (FAILED(hr))
         return hr;
 
+
+    // --------------------------------------------------------
+    // Gradient stops
+    // --------------------------------------------------------
+    D2D1_GRADIENT_STOP stops[2] = {};
+
+    stops[0].position = 0.0f;
+    stops[0].color =
+        ToD2DColor(g_settings.textColor);
+
+    stops[1].position = 1.0f;
+    stops[1].color =
+        ToD2DColor(g_settings.textColor2);
+
+    // --------------------------------------------------------
+    // Create gradient stop collection
+    // --------------------------------------------------------
+
+    ComPtr<ID2D1GradientStopCollection> stopCollection;
+
+    hr = g_d2dRenderTarget->CreateGradientStopCollection(
+        stops,
+        2,
+        D2D1_GAMMA_2_2,
+        D2D1_EXTEND_MODE_MIRROR,
+        stopCollection.GetAddressOf());
+
+    if (FAILED(hr))
+        return hr;
+
+    // --------------------------------------------------------
+    // Create gradient brush
+    // --------------------------------------------------------
+
+    hr = g_d2dRenderTarget->CreateLinearGradientBrush(
+        D2D1::LinearGradientBrushProperties(
+            D2D1::Point2F(0.0f, 0.0f),
+            D2D1::Point2F(100.0f, 0.0f)),
+        stopCollection.Get(),
+        g_brushCache.gradientBrush.GetAddressOf());
+
+    if (FAILED(hr))
+        return hr;
+
     // --------------------------------------------------------
     // Stroke brush
     // --------------------------------------------------------
@@ -1715,10 +1763,7 @@ HRESULT UpdateBrushCache()
         g_brushCache.strokeBrush.GetAddressOf());
 
     if (FAILED(hr))
-    {
-        g_brushCache = BrushCache();
         return hr;
-    }
 
     // --------------------------------------------------------
     // Shadow brush
@@ -1733,17 +1778,17 @@ HRESULT UpdateBrushCache()
         g_brushCache.shadowBrush.GetAddressOf());
 
     if (FAILED(hr))
-    {
-        g_brushCache = BrushCache();
         return hr;
-    }
 
     // --------------------------------------------------------
     // Save cache information
     // --------------------------------------------------------
 
     g_brushCache.textColor = textColor;
+    g_brushCache.textColor2 = textColor2;
     g_brushCache.strokeColor = strokeColor;
+
+    g_brushCache.shadowAlpha = g_settings.shadowAlpha;
 
     g_brushCache.valid = true;
 
@@ -2732,12 +2777,30 @@ void RenderClock()
 
     
     // --------------------------------------------------------
-    // Text
+    // Text Gradient
     // --------------------------------------------------------
+
+    SYSTEMTIME gradientTime = {};
+    GetLocalTime(&gradientTime);
+
+    REAL gradientOffset =
+        textWidth * 2.0f * static_cast<REAL>(gradientTime.wSecond) / 60.0f;
+    REAL gradientStartX = bounds.left + gradientOffset;
+    REAL gradientEndX = bounds.right + gradientOffset;
+
+    g_brushCache.gradientBrush->SetStartPoint(
+        D2D1::Point2F(
+            gradientStartX,
+            0.0f));
+
+    g_brushCache.gradientBrush->SetEndPoint(
+        D2D1::Point2F(
+            gradientEndX,
+            0.0f));
 
     g_d2dRenderTarget->FillGeometry(
         g_geometryCache.geometry.Get(),
-        g_brushCache.textBrush.Get());
+        g_brushCache.gradientBrush.Get());
 
 
     // --------------------------------------------------------
@@ -2847,12 +2910,7 @@ void InvalidateBrushCache()
 
 void UpdateClock()
 {
-    std::wstring current = GetCurrentTimeString();
-
-    if (current != g_lastTime)
-    {
-        RenderClock();
-    }
+    RenderClock();
 }
 
 
