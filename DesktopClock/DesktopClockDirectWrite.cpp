@@ -86,6 +86,7 @@ constexpr int CMD_TEXT_GREEN = 2004;
 constexpr int CMD_TEXT_ORANGE = 2005;
 constexpr int CMD_TEXT_PINK = 2006;
 constexpr int CMD_TEXT_CUSTOM = 2007;
+constexpr int CMD_TEXT2_CUSTOM = 2008;
 
 constexpr int CMD_STROKE_NONE = 2101;
 constexpr int CMD_STROKE_THIN = 2102;
@@ -129,8 +130,8 @@ struct Settings
     bool italic = false;
 
     // Colors
-    Color textColor = Color(255, 255, 255, 255);
-    Color textColor2 = Color(255, 0, 180, 255);
+    Color textColor = Color(0, 255, 255, 255);
+    Color textColor2 = Color(0, 255, 0, 255);
     Color strokeColor = Color(255, 0, 0, 0);
 
     REAL strokeWidth = 3.0f;
@@ -1714,15 +1715,19 @@ HRESULT UpdateBrushCache()
     // --------------------------------------------------------
     // Gradient stops
     // --------------------------------------------------------
-    D2D1_GRADIENT_STOP stops[2] = {};
+    D2D1_GRADIENT_STOP stops[3] = {};
 
     stops[0].position = 0.0f;
     stops[0].color =
         ToD2DColor(g_settings.textColor);
 
-    stops[1].position = 1.0f;
+    stops[1].position = 0.5f;
     stops[1].color =
         ToD2DColor(g_settings.textColor2);
+
+    stops[2].position = 1.0f;
+    stops[2].color =
+        ToD2DColor(g_settings.textColor);
 
     // --------------------------------------------------------
     // Create gradient stop collection
@@ -1732,9 +1737,9 @@ HRESULT UpdateBrushCache()
 
     hr = g_d2dRenderTarget->CreateGradientStopCollection(
         stops,
-        2,
+        3,
         D2D1_GAMMA_2_2,
-        D2D1_EXTEND_MODE_MIRROR,
+        D2D1_EXTEND_MODE_CLAMP,
         stopCollection.GetAddressOf());
 
     if (FAILED(hr))
@@ -2149,6 +2154,10 @@ void SaveSettings()
         buffer,
         g_iniPath.c_str());
 
+    swprintf_s(buffer, L"%08X", g_settings.textColor2.GetValue());
+    WritePrivateProfileStringW(
+        L"Style", L"TextColor2", buffer, g_iniPath.c_str());
+
     swprintf_s(
         buffer,
         L"%08X",
@@ -2296,27 +2305,31 @@ void LoadSettings()
         ClampStrokeWidth((REAL)_wtof(buffer));
 
 
-    GetPrivateProfileStringW(
-        L"Style",
-        L"TextColor",
-        L"FFFFFFFF",
-        buffer,
-        256,
-        g_iniPath.c_str());
+    const Settings defaults;
 
-    g_settings.textColor =
-        Color((ARGB)wcstoul(buffer, nullptr, 16));
+    auto loadColor = [&buffer](const wchar_t* key, Color& color,
+                               const Color& defaultColor)
+    {
+        wchar_t defaultValue[9] = {};
+        swprintf_s(
+            defaultValue,
+            L"%08X",
+            static_cast<unsigned int>(defaultColor.GetValue()));
 
-    GetPrivateProfileStringW(
-        L"Style",
-        L"StrokeColor",
-        L"FF000000",
-        buffer,
-        256,
-        g_iniPath.c_str());
+        GetPrivateProfileStringW(
+            L"Style",
+            key,
+            defaultValue,
+            buffer,
+            256,
+            g_iniPath.c_str());
 
-    g_settings.strokeColor =
-        Color((ARGB)wcstoul(buffer, nullptr, 16));
+        color = Color((ARGB)wcstoul(buffer, nullptr, 16));
+    };
+
+    loadColor(L"TextColor",  g_settings.textColor,  defaults.textColor);
+    loadColor(L"TextColor2", g_settings.textColor2, defaults.textColor2);
+    loadColor(L"StrokeColor", g_settings.strokeColor, defaults.strokeColor);
 
     GetPrivateProfileStringW(
         L"Shadow",
@@ -2783,10 +2796,13 @@ void RenderClock()
     SYSTEMTIME gradientTime = {};
     GetLocalTime(&gradientTime);
 
-    REAL gradientOffset =
-        textWidth * 2.0f * static_cast<REAL>(gradientTime.wSecond) / 60.0f;
-    REAL gradientStartX = bounds.left + gradientOffset;
-    REAL gradientEndX = bounds.right + gradientOffset;
+    REAL peakX = bounds.left +
+        textWidth * static_cast<REAL>(gradientTime.wSecond) / 59.0f;
+
+    // 色2が影響する幅を文字列幅の25%にする
+    REAL gradientWidth = textWidth * 0.2f;
+    REAL gradientStartX = peakX - gradientWidth / 2.0f;
+    REAL gradientEndX = peakX + gradientWidth / 2.0f;
 
     g_brushCache.gradientBrush->SetStartPoint(
         D2D1::Point2F(
@@ -2918,34 +2934,26 @@ void UpdateClock()
 // Color selection
 // ============================================================
 
-void ChooseTextColor()
+void ChooseTextColor(Color& color)
 {
     static COLORREF customColors[16] = {};
 
     CHOOSECOLORW dialog = {};
-
     dialog.lStructSize = sizeof(dialog);
     dialog.hwndOwner = g_window;
-
-    dialog.rgbResult = RGB(
-        g_settings.textColor.GetR(),
-        g_settings.textColor.GetG(),
-        g_settings.textColor.GetB());
-
+    dialog.rgbResult = RGB(color.GetR(), color.GetG(), color.GetB());
     dialog.lpCustColors = customColors;
-
-    dialog.Flags =
-        CC_FULLOPEN |
-        CC_RGBINIT;
+    dialog.Flags = CC_FULLOPEN | CC_RGBINIT;
 
     if (ChooseColorW(&dialog))
     {
-        g_settings.textColor = Color(
+        color = Color(
             255,
             GetRValue(dialog.rgbResult),
             GetGValue(dialog.rgbResult),
             GetBValue(dialog.rgbResult));
 
+        InvalidateBrushCache();
         RenderClock();
         SaveSettings();
     }
@@ -3164,6 +3172,8 @@ HMENU CreateContextMenu()
         colorMenu,
         CMD_TEXT_CUSTOM,
         L"カスタムカラーを選択...");
+
+    AddItem(colorMenu, CMD_TEXT2_CUSTOM, L"文字色2を選択...");
 
     AppendMenuW(
         menu,
@@ -3438,7 +3448,11 @@ void HandleCommand(UINT command)
         break;
 
     case CMD_TEXT_CUSTOM:
-        ChooseTextColor();
+        ChooseTextColor(g_settings.textColor);
+        return;
+        
+    case CMD_TEXT2_CUSTOM:
+        ChooseTextColor(g_settings.textColor2);
         return;
 
     // --------------------------------------------------------
