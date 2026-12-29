@@ -130,11 +130,11 @@ struct Settings
     bool italic = false;
 
     // Colors
-    Color textColor = Color(0, 255, 255, 255);
-    Color textColor2 = Color(0, 255, 0, 255);
-    Color strokeColor = Color(255, 0, 0, 0);
+    Color textColor = Color(255, 0, 255, 255);
+    Color textColor2 = Color(255, 0, 255, 0);
+    Color strokeColor = Color(255, 0, 255, 255);
 
-    REAL strokeWidth = 3.0f;
+    REAL strokeWidth = 1.5f;
 
     // Shadow
     REAL shadowOffsetX = 0.0f;
